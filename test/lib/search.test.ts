@@ -1,0 +1,105 @@
+import { describe, expect, test } from "vitest";
+import { compareVersions, satisfies, versionHasPrefix } from "@/lib/versions";
+import { filterEndpoints, parseQuery, type Searchable } from "@/lib/search";
+
+describe("compareVersions", () => {
+  test.each([
+    ["9.0.85", "9.0.90", -1],
+    ["v7.10.2", "7.10.2", 0],
+    ["1.25.3-alpine", "1.25.3", 0],
+    ["7.10.2-rc.1", "7.10.2", -1],
+    ["7.10.2-rc.1", "7.10.2-rc.2", -1],
+    ["9.0", "9.0.85", -1],
+    ["10.0.1", "9.9", 1],
+    ["2.11.1", "2.11.1", 0],
+    ["1.2.10", "1.2.9", 1],
+    ["V3", "3.0.1", -1],
+  ])("compareVersions(%s, %s) has sign %i", (a, b, s) => {
+    expect(Math.sign(compareVersions(a, b))).toBe(s);
+    expect(Math.sign(compareVersions(b, a))).toBe(-s || 0);
+  });
+});
+
+describe("versionHasPrefix", () => {
+  test("segment-wise prefix", () => {
+    expect(versionHasPrefix("9.0.85", "9.0")).toBe(true);
+    expect(versionHasPrefix("9.0.85", "9")).toBe(true);
+    expect(versionHasPrefix("v9.0.85", "9.0")).toBe(true);
+    expect(versionHasPrefix("9.01", "9.0")).toBe(false);
+    expect(versionHasPrefix("9.10.1", "9.1")).toBe(false);
+  });
+});
+
+describe("satisfies", () => {
+  test("operators", () => {
+    expect(satisfies("9.0.85", "<", "9.0.90")).toBe(true);
+    expect(satisfies("9.0.90", "<", "9.0.90")).toBe(false);
+    expect(satisfies("9.0.90", "<=", "9.0.90")).toBe(true);
+    expect(satisfies("9.0.95", ">", "9.0.90")).toBe(true);
+    expect(satisfies("9.0.90", ">=", "9.0.90")).toBe(true);
+    expect(satisfies("v9.0.90", "=", "9.0.90")).toBe(true);
+    expect(satisfies("9.0.91", "!=", "9.0.90")).toBe(true);
+    expect(satisfies("1.25.3", ":", "1.25")).toBe(true);
+  });
+});
+
+describe("parseQuery", () => {
+  test("splits text and component terms", () => {
+    expect(parseQuery("tomcat<9.0.90 osdf nginx:1.25")).toEqual({
+      text: ["osdf"],
+      components: [
+        { name: "tomcat", op: "<", version: "9.0.90" },
+        { name: "nginx", op: ":", version: "1.25" },
+      ],
+    });
+    expect(parseQuery("foo-bar").text).toEqual(["foo-bar"]);
+    expect(parseQuery("  ")).toEqual({ text: [], components: [] });
+    expect(parseQuery("Pelican>=7.10").components).toEqual([{ name: "pelican", op: ">=", version: "7.10" }]);
+    expect(parseQuery("x!=1").components[0].op).toBe("!=");
+  });
+});
+
+function ep(address: string, comps: [string, string | null][], extra: Partial<Searchable> = {}): Searchable {
+  return {
+    address,
+    cluster: "tiger",
+    namespace: "osg",
+    primaryImage: "img:1",
+    summary: null,
+    detail: { hosts: [address] },
+    components: comps.map(([name, version]) => ({ name, version })),
+    ...extra,
+  };
+}
+
+describe("filterEndpoints", () => {
+  const rows = [
+    ep("alpha", [["tomcat", "9.0.85"]]),
+    ep("bravo", [["tomcat", null]]),
+    ep("charlie", [["tomcat", "9.0.95"]]),
+    ep("delta", [["nginx", "1.25.3"]], { cluster: "river", summary: "Static OSDF website" }),
+  ];
+
+  test("version match and version-unknown bucket", () => {
+    const r = filterEndpoints(rows, parseQuery("tomcat<9.0.90"));
+    expect(r.matches.map((x) => x.address)).toEqual(["alpha"]);
+    expect(r.versionUnknown.map((x) => x.address)).toEqual(["bravo"]);
+  });
+
+  test("bare word matches component names and other text", () => {
+    expect(filterEndpoints(rows, parseQuery("nginx")).matches.map((x) => x.address)).toEqual(["delta"]);
+    expect(filterEndpoints(rows, parseQuery("RIVER")).matches.map((x) => x.address)).toEqual(["delta"]);
+    expect(filterEndpoints(rows, parseQuery("osdf")).matches.map((x) => x.address)).toEqual(["delta"]);
+  });
+
+  test("terms are ANDed, and version-unknown requires the other terms to pass", () => {
+    expect(filterEndpoints(rows, parseQuery("tomcat:9.0 charlie")).matches.map((x) => x.address)).toEqual(["charlie"]);
+    const r = filterEndpoints(rows, parseQuery("tomcat<9.0.90 zzz"));
+    expect(r.matches).toEqual([]);
+    expect(r.versionUnknown).toEqual([]);
+  });
+
+  test("empty query returns everything", () => {
+    expect(filterEndpoints(rows, parseQuery("")).matches).toHaveLength(4);
+  });
+});
