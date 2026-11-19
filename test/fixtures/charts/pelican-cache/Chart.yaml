@@ -1,0 +1,4 @@
+apiVersion: v2
+name: pelican-cache
+version: 0.1.0
+appVersion: "7.10.2"
