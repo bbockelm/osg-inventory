@@ -1,0 +1,40 @@
+{
+  "name": "osg-inventory",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "test": "vitest run",
+    "typecheck": "next typegen && tsc --noEmit",
+    "worker": "tsx src/worker/main.ts",
+    "seed-config": "tsx src/scripts/seed-config.ts",
+    "build:worker": "tsup src/worker/main.ts src/scripts/seed-config.ts --format esm --platform node --target node22 --out-dir dist --external better-sqlite3"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "next": "16.4.6",
+    "openai": "^7.61.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "tar-stream": "^3.2.2",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/tar-stream": "^3.1.5",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "4.3.3",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5",
+    "vitest": "^5.1.1"
+  }
+}
