@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# One image, two commands:
+# One image, two commands (the final stage; `test` is a separate target):
 #   web:    node node_modules/next/dist/bin/next start   (default CMD)
 #   worker: node dist/worker/cli.mjs
 ARG NODE_VERSION=24
@@ -54,6 +54,15 @@ RUN arch="${TARGETARCH:-amd64}"; \
     chmod 0755 /usr/local/bin/kustomize /usr/local/bin/helm /usr/local/bin/syft /usr/local/bin/crane; \
     rm -f /tmp/*.tgz
 
+# ---------- test suite (docker compose --profile test run --rm test) ----------
+FROM deps AS test
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=tools /usr/local/bin/kustomize /usr/local/bin/helm /usr/local/bin/syft /usr/local/bin/crane /usr/local/bin/
+COPY . .
+CMD ["npx", "vitest", "run"]
+
 # ---------- runtime ----------
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 RUN apt-get update \
@@ -72,6 +81,8 @@ COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/config ./config
+# Named volumes inherit this ownership, so the non-root user can write the database.
+RUN mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 3000
 CMD ["node", "node_modules/next/dist/bin/next", "start"]

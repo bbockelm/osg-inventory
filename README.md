@@ -99,6 +99,41 @@ npm run dev
 Add `NRP_API_KEY` and `NRP_MODEL` to the worker's environment to turn scanning on. Set
 `INTEGRATION=1` to also run the crane/syft integration test, which needs network access.
 
+## Run locally with Docker
+
+`compose.yaml` runs the same image as production: the website on
+http://localhost:3000 and the worker, which reads a local checkout of the GitOps repo
+(read-only) and keeps its SQLite database in a named Docker volume.
+
+```bash
+cp .env.example .env
+```
+
+Put `NRP_API_KEY` and `NRP_MODEL` in `.env` to turn scanning on; leave them empty to
+only sync and render. Then:
+
+```bash
+docker compose up --build
+```
+
+The worker inventories `../tiger-osg-config` by default. Point it somewhere else with
+`GITOPS_REPO=/path/to/checkout docker compose up`, and change the web port with
+`WEB_PORT`. The entry points come from `./config/inventory.yaml`, mounted live, so edits
+there apply on the worker's next sync.
+
+Run the test suite inside a container (same kustomize, helm, syft and crane versions
+as production):
+
+```bash
+docker compose --profile test run --rm test
+```
+
+Start over with an empty database:
+
+```bash
+docker compose down --volumes
+```
+
 ## Deployment
 
 Example manifests for tiger are in [`deploy/`](deploy/). They run one pod (web +

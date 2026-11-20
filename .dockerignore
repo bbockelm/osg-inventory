@@ -5,8 +5,8 @@
 node_modules
 dist
 data
+.env
 work
-test
 docs
 deploy
 *.log

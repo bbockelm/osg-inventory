@@ -1,0 +1,58 @@
+# Run OSG Inventory locally: the website on http://localhost:3000 and the worker
+# reading your local checkout of the GitOps repo.
+#
+#   cp .env.example .env        # optional: add NRP_API_KEY / NRP_MODEL to turn scanning on
+#   docker compose up --build
+#   docker compose --profile test run --rm test    # run the test suite in a container
+#
+# GITOPS_REPO points at the checkout to inventory (default: ../tiger-osg-config).
+name: osg-inventory
+
+x-image: &image
+  image: osg-inventory:local
+  build:
+    context: .
+
+services:
+  web:
+    <<: *image
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    environment:
+      DB_PATH: /data/inventory.db
+    volumes:
+      - data:/data
+    depends_on:
+      - worker
+    restart: unless-stopped
+
+  worker:
+    <<: *image
+    command: ["node", "dist/worker/cli.mjs"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INVENTORY_CONFIG: /app/config/inventory.yaml
+      DB_PATH: /data/inventory.db
+      WORK_DIR: /data/work
+      REPO_PATH: /repo
+      # The checkout is owned by your host user; let git read it anyway.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: "*"
+    volumes:
+      - data:/data
+      - ${GITOPS_REPO:-../tiger-osg-config}:/repo:ro
+      - ./config:/app/config:ro
+    restart: unless-stopped
+
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: test
+    image: osg-inventory:test
+
+volumes:
+  data:
