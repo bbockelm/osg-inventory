@@ -1,69 +1,135 @@
-import Image from "next/image";
+import Link from "next/link";
+import { connection } from "next/server";
+import { Suspense } from "react";
+import { getReadDb } from "@/lib/db/client";
+import { getInventory, type InventoryParams } from "@/lib/db/read";
+import { formatAgo } from "@/lib/format";
+import { githubCommitUrl } from "@/lib/github";
+import { InventoryTable } from "./components/InventoryTable";
+import { SearchBar } from "./components/SearchBar";
 
-export default function Home() {
+type SP = Promise<Record<string, string | string[] | undefined>>;
+
+function one(v: string | string[] | undefined): string | undefined {
+  const s = Array.isArray(v) ? v[0] : v;
+  return s && s.trim() !== "" ? s : undefined;
+}
+
+async function Inventory({ searchParams }: { searchParams: SP }) {
+  const sp = await searchParams;
+  await connection();
+  const params: InventoryParams = {
+    q: one(sp.q),
+    cluster: one(sp.cluster),
+    namespace: one(sp.namespace),
+    type: one(sp.type),
+  };
+  const now = new Date().toISOString();
+  const db = getReadDb();
+  if (!db) {
+    return (
+      <div className="empty">
+        <h2>No data yet</h2>
+        <p>The worker has not finished its first sync of the GitOps repository. This page fills in once it does.</p>
+      </div>
+    );
+  }
+  const inv = getInventory(db, params, now);
+  const { header } = inv;
+  const commitLink = header.repoUrl && header.commitSha ? githubCommitUrl(header.repoUrl, header.commitSha) : null;
+  const filtering = Boolean(params.q || params.cluster || params.namespace || params.type);
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <>
+      <ul className="status-strip" aria-label="Inventory status">
+        {header.commitSha && header.syncedAt ? (
+          <li>
+            Synced{" "}
+            {commitLink ? (
+              <a className="mono" href={commitLink}>
+                {header.commitSha.slice(0, 7)}
+              </a>
+            ) : (
+              <span className="mono">{header.commitSha.slice(0, 7)}</span>
+            )}{" "}
+            {formatAgo(header.syncedAt, now)}
+          </li>
+        ) : (
+          <li>Not synced yet</li>
+        )}
+        <li>
+          <strong>{header.scanned}</strong> of {header.total} endpoints scanned
+        </li>
+        <li>{header.queued} waiting to scan</li>
+        <li>
+          <Link href="/status" className={header.renderErrors > 0 ? "warn" : undefined}>
+            {header.renderErrors === 1 ? "1 render error" : `${header.renderErrors} render errors`}
+          </Link>
+        </li>
+      </ul>
+
+      <SearchBar q={params.q} cluster={params.cluster} namespace={params.namespace} type={params.type} facets={inv.facets} />
+
+      <p className="result-line" aria-live="polite">
+        {filtering
+          ? `${inv.rows.length} matching ${inv.rows.length === 1 ? "endpoint" : "endpoints"}`
+          : `${inv.rows.length} endpoints`}
+        {filtering && (
+          <>
+            {" "}
+            <Link href="/">Clear search</Link>
+          </>
+        )}
+      </p>
+
+      {inv.rows.length > 0 ? (
+        <InventoryTable
+          rows={inv.rows}
+          repoUrl={header.repoUrl}
+          commitSha={header.commitSha}
+          now={now}
+          label="Endpoints"
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+      ) : inv.versionUnknown.length > 0 ? (
+        <p className="section-lede">No endpoint is confirmed to run a matching version.</p>
+      ) : (
+        <div className="empty">
+          <h2>No endpoints match</h2>
+          <p>Check the spelling of the software name, or loosen the version: nginx:1 matches every 1.x release.</p>
+        </div>
+      )}
+
+      {inv.versionUnknown.length > 0 && (
+        <>
+          <h2 className="section-title">Running it, version unknown</h2>
+          <p className="section-lede">
+            These endpoints run the software you searched for, but the scanner could not establish which version. Check
+            them by hand.
           </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+          <InventoryTable
+            rows={inv.versionUnknown}
+            repoUrl={header.repoUrl}
+            commitSha={header.commitSha}
+            now={now}
+            label="Endpoints with unknown version"
+          />
+        </>
+      )}
+    </>
+  );
+}
+
+export default function Page({ searchParams }: { searchParams: SP }) {
+  return (
+    <main className="shell">
+      <header className="topbar">
+        <h1 className="brand">
+          <Link href="/">OSG Inventory</Link>
+        </h1>
+      </header>
+      <Suspense fallback={<p className="result-line">Loading the inventory…</p>}>
+        <Inventory searchParams={searchParams} />
+      </Suspense>
+    </main>
   );
 }

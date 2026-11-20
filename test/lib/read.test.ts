@@ -1,0 +1,159 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, describe, expect, test } from "vitest";
+import { openDb, type DB } from "@/lib/db/db";
+import { markRemoved, upsertEndpoints } from "@/lib/db/endpoints";
+import { saveScanFailure, saveScanSuccess } from "@/lib/db/scans";
+import { finishSyncRun, recordRenderErrors, recordRoots, setState, startSyncRun } from "@/lib/db/syncRuns";
+import { getReadDb } from "@/lib/db/client";
+import { getInventory } from "@/lib/db/read";
+import type { EndpointRecord } from "@/lib/types";
+
+const T0 = "2026-11-19T00:00:00.000Z";
+
+function rec(key: string, o: Partial<EndpointRecord> = {}): EndpointRecord {
+  return {
+    key,
+    cluster: "tiger",
+    namespace: "osg",
+    sourceKind: "Ingress",
+    sourceName: "x",
+    sourcePath: "manifests/production",
+    type: "http",
+    address: key,
+    detail: { hosts: [key], paths: ["/"], ports: [], tls: true },
+    backend: { services: [], workloads: [] },
+    primaryImage: "img:1",
+    notes: [],
+    contextHash: "h",
+    ...o,
+  };
+}
+
+let db: DB;
+function idOf(key: string): number {
+  return (db.prepare("SELECT id FROM endpoints WHERE key=?").get(key) as { id: number }).id;
+}
+
+beforeEach(() => {
+  db = openDb(":memory:");
+  const run = startSyncRun(db, "abc123", "cfg", T0);
+  recordRoots(db, run, [
+    { cluster: "tiger", namespace: "osg", path: "manifests/production", origin: "entrypoint", status: "ok" },
+    { cluster: "edge", namespace: "svc", path: "helmrelease:remote/cache", origin: "helmrelease", parent: "manifests/tiger/remote", status: "ok" },
+  ]);
+  recordRenderErrors(db, run, [{ cluster: "tiger", namespace: "x", path: "manifests/x", stage: "kustomize", message: "bad" }]);
+  finishSyncRun(db, run, { status: "ok", rootsOk: 2, rootsFailed: 1 }, T0);
+  setState(db, "repo_url", "ssh://git@github.com/opensciencegrid/tiger-osg-config.git");
+
+  upsertEndpoints(
+    db,
+    [
+      rec("tiger/osg/Ingress/a/a.org", { address: "https://a.org" }),
+      rec("edge/svc/Deployment/cache", { cluster: "edge", namespace: "svc", type: "loadbalancer", address: "cache.example.org", sourcePath: "helmrelease:remote/cache" }),
+      rec("tiger/osg/Ingress/gone/gone.org", { address: "https://gone.org" }),
+    ],
+    T0,
+  );
+  markRemoved(db, ["tiger/osg/Ingress/a/a.org", "edge/svc/Deployment/cache"], [], T0);
+  saveScanSuccess(
+    db,
+    idOf("tiger/osg/Ingress/a/a.org"),
+    {
+      model: "qwen3",
+      contextHash: "h",
+      digests: {},
+      output: {
+        summary: "A Tomcat app.",
+        components: [
+          { container: "app", name: "tomcat", displayName: "Apache Tomcat", version: "9.0.85", role: "server", evidence: "jar", confidence: "high", unverified: false },
+        ],
+      },
+      startedAt: T0,
+      finishedAt: T0,
+    },
+    86_400_000,
+  );
+});
+
+describe("getReadDb", () => {
+  test("returns null before the worker has created the DB", () => {
+    expect(getReadDb("/nonexistent/dir/x.db")).toBeNull();
+  });
+
+  test("opens an existing DB read-only", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "readdb-"));
+    const file = path.join(dir, "inv.db");
+    openDb(file).close();
+    const ro = getReadDb(file)!;
+    expect(ro).not.toBeNull();
+    expect(() => ro.prepare("INSERT INTO worker_state (key, value) VALUES ('a','b')").run()).toThrow();
+  });
+});
+
+describe("getInventory", () => {
+  test("header counts, rows with scan data, removed hidden", () => {
+    const r = getInventory(db, {}, T0);
+    expect(r.header).toMatchObject({
+      commitSha: "abc123",
+      syncedAt: T0,
+      total: 2,
+      scanned: 1,
+      renderErrors: 1,
+      repoUrl: "ssh://git@github.com/opensciencegrid/tiger-osg-config.git",
+    });
+    expect(r.header.queued).toBe(1);
+    expect(r.rows.map((x) => x.key)).toEqual(["edge/svc/Deployment/cache", "tiger/osg/Ingress/a/a.org"]);
+    const a = r.rows[1];
+    expect(a).toMatchObject({ summary: "A Tomcat app.", model: "qwen3", scannedAt: T0, digests: {} });
+    expect(r.rows[0].digests).toEqual({});
+    expect(a.components.map((c) => [c.name, c.version])).toEqual([["tomcat", "9.0.85"]]);
+    expect(r.rows[0]).toMatchObject({ summary: null, components: [], rootOrigin: "helmrelease", rootParent: "manifests/tiger/remote" });
+  });
+
+  test("search, filters and facets", () => {
+    expect(getInventory(db, { q: "tomcat<9.0.90" }).rows.map((x) => x.key)).toEqual(["tiger/osg/Ingress/a/a.org"]);
+    expect(getInventory(db, { q: "tomcat>9.1" }).rows).toEqual([]);
+    expect(getInventory(db, { cluster: "river" }).rows).toHaveLength(0);
+    expect(getInventory(db, { cluster: "edge" }).rows.map((x) => x.key)).toEqual(["edge/svc/Deployment/cache"]);
+    expect(getInventory(db, { type: "http" }).rows).toHaveLength(1);
+    expect(getInventory(db, { namespace: "svc" }).rows).toHaveLength(1);
+    const f = getInventory(db, { cluster: "edge" }).facets;
+    expect(f).toEqual({ clusters: ["edge", "tiger"], namespaces: ["osg", "svc"], types: ["http", "loadbalancer"] });
+  });
+
+  test("components without a version land in versionUnknown", () => {
+    saveScanSuccess(
+      db,
+      idOf("edge/svc/Deployment/cache"),
+      {
+        model: "qwen3",
+        contextHash: "h",
+        digests: {},
+        output: {
+          summary: "Cache",
+          components: [{ container: "c", name: "tomcat", displayName: "Tomcat", version: null, role: "server", evidence: "x", confidence: "low", unverified: false }],
+        },
+        startedAt: T0,
+        finishedAt: T0,
+      },
+      86_400_000,
+    );
+    const r = getInventory(db, { q: "tomcat<9.0.90" });
+    expect(r.versionUnknown.map((x) => x.key)).toEqual(["edge/svc/Deployment/cache"]);
+  });
+
+  test("empty database", () => {
+    const empty = openDb(":memory:");
+    const r = getInventory(empty, {});
+    expect(r.rows).toEqual([]);
+    expect(r.header).toMatchObject({ total: 0, scanned: 0, queued: 0, renderErrors: 0 });
+    expect(r.header.commitSha).toBeUndefined();
+  });
+
+  test("failed scans do not count as scanned", () => {
+    saveScanFailure(db, idOf("edge/svc/Deployment/cache"), { error: "x", startedAt: T0, finishedAt: T0 });
+    expect(getInventory(db, {}).header.scanned).toBe(1);
+  });
+});

@@ -5,6 +5,7 @@ import {
   lastSuccessfulSync,
   recordRenderErrors,
   recordRoots,
+  setState,
   startSyncRun,
 } from "@/lib/db/syncRuns";
 import type { EndpointRecord, InventoryConfig, K8sObject } from "@/lib/types";
@@ -78,6 +79,7 @@ export function buildEndpointRecords(r: RenderResult): EndpointRecord[] {
 export async function runSync(db: DB, deps: SyncDeps): Promise<SyncResult> {
   const { commit, repoPath } = await deps.syncRepo();
   const { config, hash } = deps.loadConfig();
+  setState(db, "repo_url", config.repo.url);
   const last = lastSuccessfulSync(db);
   if (last && last.commitSha === commit && last.configHash === hash) {
     return { skipped: true, commit, endpoints: 0, errors: 0, removed: 0 };

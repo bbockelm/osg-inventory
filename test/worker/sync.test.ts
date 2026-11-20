@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { loadConfig } from "@/lib/config";
 import { openDb, type DB } from "@/lib/db/db";
 import { rowToEndpoint } from "@/lib/db/endpoints";
+import { getState } from "@/lib/db/syncRuns";
 import type { EndpointRow, K8sObject } from "@/lib/types";
 import { kustomizeBuild } from "@/worker/render/kustomize";
 import type { RenderDeps } from "@/worker/render/roots";
@@ -106,6 +107,7 @@ describe("runSync", () => {
     expect(run).toEqual({ status: "ok", roots_ok: 4, roots_failed: 1, commit_sha: "c1" });
     expect(db.prepare("SELECT count(*) c FROM render_errors").get()).toEqual({ c: 2 });
     expect(db.prepare("SELECT count(*) c FROM roots").get()).toEqual({ c: 5 });
+    expect(getState(db, "repo_url")).toBe("ssh://git@github.com/example/fixture-repo.git");
   });
 
   test("same commit and config → skipped; config change → re-sync", async () => {
