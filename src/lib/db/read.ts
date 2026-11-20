@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { filterEndpoints, parseQuery } from "../search";
-import type { Component, EndpointRow, RootOrigin } from "../types";
+import type { Component, EndpointRow, RenderError, RootOrigin, RootSummary } from "../types";
 import type { DB } from "./db";
 import { rowToEndpoint } from "./endpoints";
+import { peekQueue } from "./scans";
 import { getState } from "./syncRuns";
 
 export interface EndpointView extends EndpointRow {
@@ -157,4 +158,77 @@ export function getInventory(db: DB, p: InventoryParams, now: string = new Date(
   );
   const { matches, versionUnknown } = filterEndpoints(filtered, parseQuery(p.q ?? ""));
   return { header: header(db, now), rows: matches, versionUnknown, facets };
+}
+
+export interface SyncRunView {
+  id: number;
+  commitSha: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: string;
+  rootsOk: number;
+  rootsFailed: number;
+  error: string | null;
+}
+
+export interface StatusView {
+  syncRuns: SyncRunView[];
+  roots: RootSummary[];
+  renderErrors: RenderError[];
+  failedScans: { key: string; error: string; at: string; failures: number }[];
+  queue: { key: string; reason: "never" | "changed" | "stale" }[];
+  scanDisabled: string | null;
+  rateLimitedUntil: string | null;
+}
+
+export function getStatus(db: DB, now: string = new Date().toISOString()): StatusView {
+  const syncRuns = (db.prepare("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 20").all() as any[]).map((r) => ({
+    id: r.id,
+    commitSha: r.commit_sha,
+    startedAt: r.started_at,
+    finishedAt: r.finished_at ?? null,
+    status: r.status,
+    rootsOk: r.roots_ok,
+    rootsFailed: r.roots_failed,
+    error: r.error ?? null,
+  }));
+  const run = latestRunId(db);
+  const roots: RootSummary[] =
+    run === undefined
+      ? []
+      : (db.prepare("SELECT * FROM roots WHERE sync_run_id=? ORDER BY id").all(run) as any[]).map((r) => {
+          const out: RootSummary = { cluster: r.cluster, namespace: r.namespace, path: r.path, origin: r.origin, status: r.status };
+          if (r.parent) out.parent = r.parent;
+          return out;
+        });
+  const renderErrors: RenderError[] =
+    run === undefined
+      ? []
+      : (db.prepare("SELECT * FROM render_errors WHERE sync_run_id=? ORDER BY id").all(run) as any[]).map((r) => {
+          const out: RenderError = { cluster: r.cluster, namespace: r.namespace, path: r.path, stage: r.stage, message: r.message };
+          if (r.object) out.object = r.object;
+          return out;
+        });
+  const failedScans = (
+    db
+      .prepare(
+        `SELECT e.key, e.scan_failures, s.error, s.finished_at FROM endpoints e
+         JOIN scans s ON s.id = (SELECT max(id) FROM scans WHERE endpoint_id = e.id AND status = 'failed')
+         WHERE e.removed_at IS NULL AND e.scan_failures > 0 ORDER BY s.finished_at DESC`,
+      )
+      .all() as any[]
+  ).map((r) => ({ key: r.key, error: r.error, at: r.finished_at, failures: r.scan_failures }));
+  const queue = peekQueue(db, now, 20).map((e) => ({
+    key: e.key,
+    reason: (e.currentScanId === null ? "never" : e.needsRescan ? "changed" : "stale") as "never" | "changed" | "stale",
+  }));
+  return {
+    syncRuns,
+    roots,
+    renderErrors,
+    failedScans,
+    queue,
+    scanDisabled: getState(db, "scan_disabled"),
+    rateLimitedUntil: getState(db, "rate_limited_until"),
+  };
 }

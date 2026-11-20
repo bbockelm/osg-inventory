@@ -5,17 +5,22 @@ import { rowToEndpoint } from "./endpoints";
 const HOUR = 3_600_000;
 const BACKOFF_MS = [1 * HOUR, 6 * HOUR, 24 * HOUR];
 
-export function pickNextEndpoint(db: DB, now: string): EndpointRow | undefined {
-  const row = db
+/** Up to `limit` endpoints due for scanning, in scan priority order. */
+export function peekQueue(db: DB, now: string, limit: number): EndpointRow[] {
+  return db
     .prepare(
       `SELECT * FROM endpoints
        WHERE removed_at IS NULL AND primary_image IS NOT NULL
          AND (next_scan_at IS NULL OR next_scan_at <= ?)
        ORDER BY (current_scan_id IS NOT NULL) ASC, needs_rescan DESC, last_scanned_at ASC NULLS FIRST, id ASC
-       LIMIT 1`,
+       LIMIT ?`,
     )
-    .get(now);
-  return row ? rowToEndpoint(row) : undefined;
+    .all(now, limit)
+    .map(rowToEndpoint);
+}
+
+export function pickNextEndpoint(db: DB, now: string): EndpointRow | undefined {
+  return peekQueue(db, now, 1)[0];
 }
 
 export function saveScanSuccess(

@@ -7,7 +7,7 @@ import { markRemoved, upsertEndpoints } from "@/lib/db/endpoints";
 import { saveScanFailure, saveScanSuccess } from "@/lib/db/scans";
 import { finishSyncRun, recordRenderErrors, recordRoots, setState, startSyncRun } from "@/lib/db/syncRuns";
 import { getReadDb } from "@/lib/db/client";
-import { getInventory } from "@/lib/db/read";
+import { getInventory, getStatus } from "@/lib/db/read";
 import type { EndpointRecord } from "@/lib/types";
 
 const T0 = "2026-11-19T00:00:00.000Z";
@@ -155,5 +155,39 @@ describe("getInventory", () => {
   test("failed scans do not count as scanned", () => {
     saveScanFailure(db, idOf("edge/svc/Deployment/cache"), { error: "x", startedAt: T0, finishedAt: T0 });
     expect(getInventory(db, {}).header.scanned).toBe(1);
+  });
+});
+
+describe("getStatus", () => {
+  test("latest run's roots and errors, failed scans, queue reasons, worker state", () => {
+    const run2 = startSyncRun(db, "def456", "cfg", "2026-11-19T01:00:00.000Z");
+    recordRoots(db, run2, [{ cluster: "tiger", namespace: "osg", path: "manifests/production", origin: "entrypoint", status: "failed" }]);
+    recordRenderErrors(db, run2, [
+      { cluster: "tiger", namespace: "osg", path: "manifests/production", stage: "kustomize", message: "boom" },
+      { cluster: "tiger", namespace: "osg", path: "x", stage: "hop", object: "Kustomization/k", message: "not followed: elsewhere" },
+    ]);
+    finishSyncRun(db, run2, { status: "ok", rootsOk: 0, rootsFailed: 1 }, "2026-11-19T01:00:00.000Z");
+    saveScanFailure(db, idOf("edge/svc/Deployment/cache"), { error: "registry down", startedAt: T0, finishedAt: T0 });
+    setState(db, "scan_disabled", "NRP_MODEL is not set");
+    setState(db, "rate_limited_until", "2026-11-19T02:00:00.000Z");
+
+    const st = getStatus(db, "2026-11-20T12:00:00.000Z");
+    expect(st.syncRuns.map((r) => r.commitSha)).toEqual(["def456", "abc123"]);
+    expect(st.syncRuns[0]).toMatchObject({ status: "ok", rootsOk: 0, rootsFailed: 1 });
+    expect(st.roots).toEqual([{ cluster: "tiger", namespace: "osg", path: "manifests/production", origin: "entrypoint", status: "failed" }]);
+    expect(st.renderErrors.map((e) => e.message)).toEqual(["boom", "not followed: elsewhere"]);
+    expect(st.renderErrors[1].object).toBe("Kustomization/k");
+    expect(st.failedScans).toEqual([{ key: "edge/svc/Deployment/cache", error: "registry down", at: T0, failures: 1 }]);
+    expect(st.queue).toEqual([
+      { key: "edge/svc/Deployment/cache", reason: "never" },
+      { key: "tiger/osg/Ingress/a/a.org", reason: "stale" },
+    ]);
+    expect(st.scanDisabled).toBe("NRP_MODEL is not set");
+    expect(st.rateLimitedUntil).toBe("2026-11-19T02:00:00.000Z");
+  });
+
+  test("empty database", () => {
+    const st = getStatus(openDb(":memory:"));
+    expect(st).toEqual({ syncRuns: [], roots: [], renderErrors: [], failedScans: [], queue: [], scanDisabled: null, rateLimitedUntil: null });
   });
 });
