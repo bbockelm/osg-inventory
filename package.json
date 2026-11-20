@@ -9,9 +9,9 @@
     "lint": "eslint",
     "test": "vitest run",
     "typecheck": "next typegen && tsc --noEmit",
-    "worker": "tsx src/worker/main.ts",
+    "worker": "tsx src/worker/cli.ts",
     "seed-config": "tsx src/scripts/seed-config.ts",
-    "build:worker": "tsup src/worker/main.ts src/scripts/seed-config.ts --format esm --platform node --target node22 --out-dir dist --external better-sqlite3"
+    "build:worker": "tsup src/worker/cli.ts src/scripts/seed-config.ts --format esm --platform node --target node22 --out-dir dist --external better-sqlite3"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
