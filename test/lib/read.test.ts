@@ -177,8 +177,11 @@ describe("inventory for the redesigned results", () => {
     const r = getInventory(db, { q: "tomcat<9.0.90 nosuchapp:1" }, T0);
     expect(r.query).toEqual({
       text: [],
-      components: [{ name: "tomcat", op: "<", version: "9.0.90" }],
-      interpretedAsText: ["nosuchapp:1"],
+      components: [
+        { name: "tomcat", op: "<", version: "9.0.90" },
+        { name: "nosuchapp", op: ":", version: "1" },
+      ],
+      unidentified: ["nosuchapp"],
     });
     expect(r.notChecked).toEqual([]);
   });

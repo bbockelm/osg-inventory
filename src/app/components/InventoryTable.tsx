@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useState, type MouseEvent } from "react";
 import type { EndpointView } from "@/lib/db/read";
-import { shortDigest, splitImage } from "@/lib/format";
+import { imageParts, shortDigest, splitImage } from "@/lib/format";
+import { doubtReason } from "@/lib/triage";
 import { EndpointDetails } from "./EndpointDetails";
 import { Host } from "./Host";
 import { SoftwareChips } from "./SoftwareChips";
@@ -10,6 +11,7 @@ import { SoftwareChips } from "./SoftwareChips";
 function ImageCell({ ep }: { ep: EndpointView }) {
   if (!ep.primaryImage) return <span className="quiet">none found</span>;
   const { repository, tag } = splitImage(ep.primaryImage);
+  const { path } = imageParts(repository);
   const primary = ep.backend.workloads[0]?.containers.find((c) => c.primary);
   const digest = primary ? ep.digests[primary.name] : undefined;
   return (
@@ -17,7 +19,7 @@ function ImageCell({ ep }: { ep: EndpointView }) {
       className="image"
       title={ep.primaryImage + (digest ? `\n${digest}` : "")}
     >
-      <span className="repo">{repository}</span>
+      <span className="repo">{path}</span>
       <span className="tag">
         {tag}
         {digest ? ` ${shortDigest(digest)}` : ""}
@@ -26,9 +28,16 @@ function ImageCell({ ep }: { ep: EndpointView }) {
   );
 }
 
-function SoftwareCell({ ep, hits }: { ep: EndpointView; hits: string[] }) {
+function SoftwareCell({ ep, hits, reasonFor }: { ep: EndpointView; hits: string[]; reasonFor?: string }) {
+  const reason = reasonFor ? doubtReason(ep, reasonFor) : null;
   if (ep.components.length > 0)
-    return <SoftwareChips components={ep.components} hits={hits} />;
+    return (
+      <>
+        <SoftwareChips components={ep.components} hits={hits} />
+        {reason && <span className="reason">{reason}</span>}
+      </>
+    );
+  if (reason && !ep.lastScanError) return <span className="reason">{reason}</span>;
   if (ep.lastScanError)
     return (
       <span className="state warn" title={ep.lastScanError}>
@@ -47,9 +56,12 @@ export function InventoryTable({
   commitSha,
   now,
   label,
+  reasonFor,
 }: {
   rows: EndpointView[];
   hits?: string[];
+  /** Software name whose doubt to explain under each row ("can't tell" and "not checked" groups). */
+  reasonFor?: string;
   repoUrl?: string;
   commitSha?: string;
   now: string;
@@ -176,7 +188,7 @@ export function InventoryTable({
                     </div>
                   </td>
                   <td className="col-software">
-                    <SoftwareCell ep={ep} hits={hits} />
+                    <SoftwareCell ep={ep} hits={hits} reasonFor={reasonFor} />
                   </td>
                   <td className="col-where where">
                     {ep.cluster} <span className="ns">/ {ep.namespace}</span>

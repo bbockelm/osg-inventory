@@ -16,6 +16,7 @@ export function SoftwareChip({ c, hit = false }: { c: Component; hit?: boolean }
       <span className="n">{c.name}</span>
       <span className="v">{c.version ?? "version unknown"}</span>
       {doubt && <span className="doubt">{doubt}</span>}
+      {hit && <span className="sr-only"> (matches the search)</span>}
     </span>
   );
 }

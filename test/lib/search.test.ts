@@ -110,11 +110,26 @@ describe("filterEndpoints", () => {
     expect(filterEndpoints(rows, parseQuery("")).matches).toHaveLength(4);
   });
 
-  test("a software name nobody runs is searched as text instead", () => {
-    const withImage = [...rows, ep("echo", [], { primaryImage: "hub.example.org/pelican_platform/osdf-origin:v7.26.2", scanned: false })];
+  test("software no scan has identified still gets a verdict, never a silent text search", () => {
+    const withImage = [
+      ...rows,
+      ep("echo", [], { primaryImage: "hub.example.org/pelican_platform/osdf-origin:v7.26.2", scanned: false }),
+      ep("foxtrot", [["pelican", "7.26.2"]], { primaryImage: "hub.example.org/pelican_platform/osdf-origin:v7.26.2" }),
+    ];
     const r = filterEndpoints(withImage, parseQuery("osdf-origin:v7.26.2"));
-    expect(r.matches.map((x) => x.address)).toEqual(["echo"]);
-    expect(r.interpretedAsText).toEqual(["osdf-origin:v7.26.2"]);
+    expect(r.matches).toEqual([]);
+    expect(r.notChecked.map((x) => x.address)).toEqual(["echo"]);
+    expect(r.versionUnknown.map((x) => x.address)).toEqual(["foxtrot"]);
+    expect(r.unidentified).toEqual(["osdf-origin"]);
+  });
+
+  test("a scanned endpoint whose image mentions the software, but whose scan didn't list it, is 'can't tell'", () => {
+    const r = filterEndpoints(
+      [ep("mon", [["shoveler", "1.0"]], { primaryImage: "hub.example.org/xrootd-mon-shoveler:1.0" }), ep("other", [["nginx", "1.27"]])],
+      parseQuery("xrootd<5.8"),
+    );
+    expect(r.versionUnknown.map((x) => x.address)).toEqual(["mon"]);
+    expect(r.unidentified).toEqual(["xrootd"]);
   });
 
   test("low-confidence or unverified versions are 'can't tell', even when they satisfy the range", () => {

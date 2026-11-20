@@ -9,6 +9,7 @@ import type { Op } from "@/lib/versions";
 import { slimEndpoint } from "@/lib/view";
 import { DocumentTitle } from "./components/DocumentTitle";
 import { InventoryTable } from "./components/InventoryTable";
+import { PermalinkNotice } from "./components/PermalinkNotice";
 import { ResultActions } from "./components/ResultActions";
 import { SearchBar } from "./components/SearchBar";
 
@@ -41,11 +42,31 @@ function addressesOf(rows: EndpointView[]): string[] {
   return [...new Set(rows.flatMap((r) => (r.detail.hosts.length > 0 ? r.detail.hosts : [r.address])))];
 }
 
-function Section({ id, title, lede, children }: { id: string; title: string; lede: ReactNode; children: ReactNode }) {
+function copyLabel(rows: EndpointView[], scope = ""): string {
+  const n = addressesOf(rows).length;
+  return `Copy ${n} ${scope}${n === 1 ? "address" : "addresses"}`;
+}
+
+function Group({
+  id,
+  title,
+  lede,
+  actions,
+  children,
+}: {
+  id: string;
+  title: ReactNode;
+  lede?: ReactNode;
+  actions?: ReactNode;
+  children?: ReactNode;
+}) {
   return (
     <section className="bucket" id={id} aria-labelledby={`${id}-h`}>
-      <h2 id={`${id}-h`}>{title}</h2>
-      <p className="lede">{lede}</p>
+      <div className="bucket-head">
+        <h2 id={`${id}-h`}>{title}</h2>
+        {actions}
+      </div>
+      {lede && <p className="lede">{lede}</p>}
       {children}
     </section>
   );
@@ -116,48 +137,61 @@ async function Inventory({ searchParams }: { searchParams: SP }) {
   const exportQuery = new URLSearchParams(
     Object.entries(params).filter((e): e is [string, string] => Boolean(e[1])),
   ).toString();
-  const slim = (rows: EndpointView[]) => rows.map(slimEndpoint);
-  const table = (rows: EndpointView[], label: string) => (
-    <InventoryTable rows={slim(rows)} hits={hits} repoUrl={header.repoUrl} commitSha={header.commitSha} now={now} label={label} />
+  const table = (rows: EndpointView[], label: string, explain = false) => (
+    <InventoryTable
+      rows={rows.map(slimEndpoint)}
+      hits={hits}
+      reasonFor={explain ? hits[0] : undefined}
+      repoUrl={header.repoUrl}
+      commitSha={header.commitSha}
+      now={now}
+      label={label}
+    />
   );
   const shown = [...inv.rows, ...inv.versionUnknown, ...inv.notChecked];
   const sought = query.components.map(describe).join(" and ");
+  const notScanned = header.total - header.scanned;
+  const lowCoverage = header.total > 0 && header.scanned / header.total < 0.9;
+  const clear = (
+    <Link href="/" className="clear">
+      Clear search
+    </Link>
+  );
 
   return (
     <>
       <DocumentTitle title={params.q ? `${params.q}: OSG Inventory` : "OSG Inventory"} />
+      <PermalinkNotice ids={shown.map((r) => r.id)} filtered={filtering} />
       <Coverage inv={inv} now={now} />
       {header.scanDisabled && (
         <p className="banner">
           Scanning is off ({header.scanDisabled}). Versions shown come from earlier scans only, and{" "}
-          {plural(header.total - header.scanned, "endpoint has", "endpoints have")} never been scanned.
+          {plural(notScanned, "endpoint has", "endpoints have")} never been scanned.
         </p>
       )}
 
       <SearchBar q={params.q} cluster={params.cluster} namespace={params.namespace} type={params.type} facets={inv.facets} />
 
-      {(versionSearch || query.interpretedAsText.length > 0) && (
-        <p className="interpreted">
-          {versionSearch && (
-            <>
-              Checking <strong>{sought}</strong>
-              {query.text.length > 0 && <> among endpoints matching {query.text.map((t) => `"${t}"`).join(" and ")}</>}.
-            </>
-          )}{" "}
-          {query.interpretedAsText.length > 0 && (
-            <>
-              No scanned endpoint runs software called{" "}
-              {query.interpretedAsText.map((t) => `"${t.split(/[<>=!:]/)[0]}"`).join(" or ")}, so{" "}
-              {query.interpretedAsText.map((t) => `"${t}"`).join(" and ")} {query.interpretedAsText.length === 1 ? "was" : "were"}{" "}
-              searched as text.
-            </>
-          )}
-        </p>
-      )}
-
       {versionSearch ? (
-        <>
-          <p className="verdict" aria-live="polite">
+        <section className="verdict-band" aria-label="Verdict">
+          <p className="interpreted">
+            Checking <strong>{sought}</strong>
+            {query.text.length > 0 && <> among endpoints matching {query.text.map((t) => `"${t}"`).join(" and ")}</>}.{" "}
+            {clear}
+          </p>
+          {(query.unidentified.length > 0 || lowCoverage) && (
+            <p className="caveat">
+              {query.unidentified.length > 0 && (
+                <strong>
+                  No scan has identified {query.unidentified.join(" or ")} yet
+                  {shown.length > 0 ? `, but ${plural(shown.length, "endpoint mentions", "endpoints mention")} it in an image or name.` : "."}{" "}
+                </strong>
+              )}
+              {lowCoverage &&
+                `Only ${header.scanned} of ${header.total} endpoints have been scanned, so these groups will change as scans finish.`}
+            </p>
+          )}
+          <p className="verdict">
             <a href="#confirmed">
               <strong>{inv.rows.length}</strong> confirmed
             </a>
@@ -173,11 +207,16 @@ async function Inventory({ searchParams }: { searchParams: SP }) {
               </a>
             )}
           </p>
-          <ResultActions addresses={addressesOf(shown)} exportQuery={exportQuery} />
+          <ResultActions addresses={addressesOf(shown)} copyLabel={`${copyLabel(shown)} from every group`} exportQuery={exportQuery} />
+        </section>
+      ) : null}
 
-          <Section
+      {versionSearch ? (
+        <>
+          <Group
             id="confirmed"
             title={`Confirmed (${inv.rows.length})`}
+            actions={inv.rows.length > 0 ? <ResultActions addresses={addressesOf(inv.rows)} copyLabel={copyLabel(inv.rows)} /> : undefined}
             lede={
               inv.rows.length > 0
                 ? `Scanned, and the scanner is confident the version matches ${sought}.`
@@ -185,30 +224,32 @@ async function Inventory({ searchParams }: { searchParams: SP }) {
             }
           >
             {inv.rows.length > 0 && table(inv.rows, "Confirmed endpoints")}
-          </Section>
+          </Group>
 
           {inv.versionUnknown.length > 0 && (
-            <Section
+            <Group
               id="cant-tell"
               title={`Can't tell (${inv.versionUnknown.length})`}
-              lede="The software is there, but its version is missing, low-confidence or not backed by the evidence. Check these by hand."
+              actions={<ResultActions addresses={addressesOf(inv.versionUnknown)} copyLabel={copyLabel(inv.versionUnknown)} />}
+              lede="The software is there or named in the image, but its version is missing, doubtful or not listed by the scan. Check these by hand."
             >
-              {table(inv.versionUnknown, "Endpoints where the version can't be told")}
-            </Section>
+              {table(inv.versionUnknown, "Endpoints where the version can't be told", true)}
+            </Group>
           )}
 
           {inv.notChecked.length > 0 && (
-            <Section
+            <Group
               id="not-checked"
               title={`Not checked (${inv.notChecked.length})`}
+              actions={<ResultActions addresses={addressesOf(inv.notChecked)} copyLabel={copyLabel(inv.notChecked)} />}
               lede="Never scanned, but the image or name mentions the software. Nobody has looked inside these yet."
             >
-              {table(inv.notChecked, "Endpoints not checked yet")}
-            </Section>
+              {table(inv.notChecked, "Endpoints not checked yet", true)}
+            </Group>
           )}
 
           {inv.missing.length > 0 && (
-            <Section
+            <Group
               id="missing"
               title={`Missing from the inventory (${inv.missing.length})`}
               lede="These sources failed to render in the latest sync, so whatever they deploy is not listed above."
@@ -223,30 +264,29 @@ async function Inventory({ searchParams }: { searchParams: SP }) {
                   </li>
                 ))}
               </ul>
-              <p className="quiet">
+              <p className="more-link">
                 <Link href="/status">See why on the status page</Link>
               </p>
-            </Section>
+            </Group>
           )}
         </>
       ) : (
-        <section className="bucket" aria-labelledby="all-h">
-          <h2 id="all-h">
-            {filtering ? `${plural(inv.rows.length, "matching endpoint")}` : `All ${plural(inv.rows.length, "endpoint")}`}
-            {filtering && (
-              <>
-                {" "}
-                <Link href="/" className="clear">
-                  Clear search
-                </Link>
-              </>
-            )}
-          </h2>
-          {inv.rows.length > 0 ? (
+        <Group
+          id="all"
+          title={
             <>
-              <ResultActions addresses={addressesOf(inv.rows)} exportQuery={exportQuery} />
-              {table(inv.rows, "Endpoints")}
+              {filtering ? plural(inv.rows.length, "matching endpoint") : `All ${plural(inv.rows.length, "endpoint")}`}
+              {filtering && <> {clear}</>}
             </>
+          }
+          actions={
+            inv.rows.length > 0 ? (
+              <ResultActions addresses={addressesOf(inv.rows)} copyLabel={copyLabel(inv.rows, "unique ")} exportQuery={exportQuery} />
+            ) : undefined
+          }
+        >
+          {inv.rows.length > 0 ? (
+            table(inv.rows, "Endpoints")
           ) : (
             <div className="empty">
               <p>
@@ -255,7 +295,7 @@ async function Inventory({ searchParams }: { searchParams: SP }) {
               </p>
             </div>
           )}
-        </section>
+        </Group>
       )}
     </>
   );

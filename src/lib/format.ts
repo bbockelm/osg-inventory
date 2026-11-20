@@ -22,3 +22,10 @@ export function splitImage(ref: string): { repository: string; tag: string } {
   if (colon > lastSlash) return { repository: noDigest.slice(0, colon), tag: noDigest.slice(colon + 1) };
   return { repository: noDigest, tag: digest || "latest" };
 }
+
+/** Split a repository into its registry host and the path that tells images apart. */
+export function imageParts(repository: string): { registry: string; path: string } {
+  const first = repository.split("/")[0];
+  const isRegistry = repository.includes("/") && (first.includes(".") || first.includes(":") || first === "localhost");
+  return isRegistry ? { registry: first, path: repository.slice(first.length + 1) } : { registry: "", path: repository };
+}

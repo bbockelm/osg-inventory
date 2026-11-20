@@ -42,8 +42,8 @@ export interface InventoryHeader {
 
 export interface InventoryResult {
   header: InventoryHeader;
-  /** How the search box was read: software terms, text terms, and software names searched as text. */
-  query: ParsedQuery & { interpretedAsText: string[] };
+  /** How the search box was read, and which software names no scan has identified yet. */
+  query: ParsedQuery & { unidentified: string[] };
   /** Confirmed matches (or every listed endpoint when the search has no software term). */
   rows: EndpointView[];
   versionUnknown: EndpointView[];
@@ -187,12 +187,7 @@ export function getInventory(db: DB, p: InventoryParams, now: string = new Date(
   );
   const parsed = parseQuery(p.q ?? "");
   const result = filterEndpoints(filtered, parsed);
-  const asText = new Set(result.interpretedAsText);
-  const query = {
-    text: parsed.text,
-    components: parsed.components.filter((c) => !asText.has(`${c.name}${c.op}${c.version}`)),
-    interpretedAsText: result.interpretedAsText,
-  };
+  const query = { text: parsed.text, components: parsed.components, unidentified: result.unidentified };
   return {
     header: header(db, now),
     query,

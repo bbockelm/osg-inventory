@@ -30,7 +30,7 @@ export function SearchBar({
   facets: { clusters: string[]; namespaces: string[]; types: string[]; software: string[] };
 }) {
   return (
-    <form className="query" method="get" action="/" role="search">
+    <form className={q ? "query has-query" : "query"} method="get" action="/" role="search">
       <label className="ask" htmlFor="q">
         Where are we running…
       </label>

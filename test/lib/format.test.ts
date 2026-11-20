@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { formatAgo, shortDigest, splitImage } from "@/lib/format";
+import { formatAgo, imageParts, shortDigest, splitImage } from "@/lib/format";
 
 const NOW = "2026-11-19T12:00:00.000Z";
 
@@ -29,5 +29,14 @@ describe("splitImage", () => {
     expect(splitImage("localhost:5000/x")).toEqual({ repository: "localhost:5000/x", tag: "latest" });
     expect(splitImage("nginx@sha256:abc")).toEqual({ repository: "nginx", tag: "@sha256:abc" });
     expect(splitImage("nginx:1.27@sha256:abc")).toEqual({ repository: "nginx", tag: "1.27" });
+  });
+});
+
+describe("imageParts", () => {
+  test("splits the registry from the path that tells images apart", () => {
+    expect(imageParts("hub.opensciencegrid.org/pelican_platform/cache")).toEqual({ registry: "hub.opensciencegrid.org", path: "pelican_platform/cache" });
+    expect(imageParts("localhost:5000/x")).toEqual({ registry: "localhost:5000", path: "x" });
+    expect(imageParts("library/nginx")).toEqual({ registry: "", path: "library/nginx" });
+    expect(imageParts("nginx")).toEqual({ registry: "", path: "nginx" });
   });
 });
