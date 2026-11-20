@@ -28,7 +28,7 @@ services:
 
   worker:
     <<: *image
-    command: ["node", "dist/worker/cli.mjs"]
+    command: ["node", "dist/worker/cli.cjs"]
     env_file:
       - path: .env
         required: false

@@ -1,16 +1,18 @@
 # syntax=docker/dockerfile:1.7
 #
 # One image, two commands (the final stage; `test` is a separate target):
-#   web:    node node_modules/next/dist/bin/next start   (default CMD)
-#   worker: node dist/worker/cli.mjs
+#   web:    node server.js           (default CMD; Next.js standalone server)
+#   worker: node dist/worker/cli.cjs (single-file bundle; only better-sqlite3 is external)
+#
+# Alpine keeps the runtime small: no full node_modules (Next's standalone trace instead), and
+# git/openssh without Debian's Perl. The pinned Go tools are static binaries and run anywhere.
 ARG NODE_VERSION=24
 
 # ---------- dependencies ----------
-FROM node:${NODE_VERSION}-bookworm-slim AS deps
+FROM node:${NODE_VERSION}-alpine AS deps
 WORKDIR /app
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 make g++ \
- && rm -rf /var/lib/apt/lists/*
+# Build tools only in case a native module has no prebuilt binary for this platform.
+RUN apk add --no-cache python3 make g++
 COPY package.json package-lock.json ./
 RUN npm ci
 
@@ -18,7 +20,7 @@ RUN npm ci
 FROM deps AS build
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN npm run build && npm run build:worker && npm prune --omit=dev
+RUN npm run build && npm run build:worker
 
 # ---------- pinned CLI tools (checksums from each project's release page) ----------
 FROM debian:bookworm-slim AS tools
@@ -56,18 +58,14 @@ RUN arch="${TARGETARCH:-amd64}"; \
 
 # ---------- test suite (docker compose --profile test run --rm test) ----------
 FROM deps AS test
-RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache git ca-certificates
 COPY --from=tools /usr/local/bin/kustomize /usr/local/bin/helm /usr/local/bin/syft /usr/local/bin/crane /usr/local/bin/
 COPY . .
 CMD ["npx", "vitest", "run"]
 
 # ---------- runtime ----------
-FROM node:${NODE_VERSION}-bookworm-slim AS runtime
-RUN apt-get update \
- && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+FROM node:${NODE_VERSION}-alpine AS runtime
+RUN apk add --no-cache git openssh-client ca-certificates
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -75,14 +73,15 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
     SYFT_CHECK_FOR_APP_UPDATE=false
 COPY --from=tools /usr/local/bin/kustomize /usr/local/bin/helm /usr/local/bin/syft /usr/local/bin/crane /usr/local/bin/
-COPY --from=build /app/package.json ./package.json
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/.next ./.next
+# Web: the standalone server with its traced node_modules (includes better-sqlite3 for the worker too).
+COPY --from=build /app/.next/standalone ./
+COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
+# Worker: single-file bundles.
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/config ./config
 # Named volumes inherit this ownership, so the non-root user can write the database.
 RUN mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 3000
-CMD ["node", "node_modules/next/dist/bin/next", "start"]
+CMD ["node", "server.js"]
