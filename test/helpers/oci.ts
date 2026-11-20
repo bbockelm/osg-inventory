@@ -11,7 +11,9 @@ export type LayerSpec = Record<string, string>;
 async function tarLayer(files: LayerSpec): Promise<Buffer> {
   const pack = tar.pack();
   const chunks: Buffer[] = [];
-  pack.on("data", (c: Buffer) => chunks.push(c));
+  pack.on("data", (c: unknown) => {
+    chunks.push(c as Buffer);
+  });
   const done = new Promise<void>((r) => pack.on("end", () => r()));
   for (const [p, content] of Object.entries(files)) {
     const name = p.replace(/^\/+/, "");

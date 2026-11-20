@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
 import zlib from "node:zlib";
 import tar from "tar-stream";
 
@@ -47,7 +46,7 @@ function decompressor(mediaType: string, head: Buffer): NodeJS.ReadWriteStream |
 async function walkLayer(
   blob: string,
   mediaType: string,
-  onEntry: (header: tar.Headers, stream: Readable) => Promise<boolean | void>,
+  onEntry: (header: tar.Header, stream: AsyncIterable<unknown>) => Promise<boolean | void>,
 ): Promise<void> {
   const fd = fs.openSync(blob, "r");
   const head = Buffer.alloc(4);
@@ -79,7 +78,7 @@ async function walkLayer(
     extract.on("finish", () => resolve());
     extract.on("error", (e) => (stopped ? resolve() : reject(e)));
   });
-  (dec ? source.pipe(dec) : source).pipe(extract);
+  (dec ? source.pipe(dec) : source).pipe(extract as unknown as NodeJS.WritableStream);
   await done;
 }
 
