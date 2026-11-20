@@ -1,6 +1,6 @@
 import YAML from "yaml";
 import type { K8sObject } from "@/lib/types";
-import { run } from "../exec";
+import { run, toolEnv } from "../exec";
 
 export function parseManifests(text: string): K8sObject[] {
   return YAML.parseAllDocuments(text)
@@ -16,8 +16,9 @@ export function parseManifests(text: string): K8sObject[] {
 
 export async function kustomizeBuild(repoPath: string, relPath: string): Promise<K8sObject[]> {
   const bin = process.env.KUSTOMIZE_BIN ?? "kustomize";
-  const { stdout } = await run(bin, ["build", "--load-restrictor", "LoadRestrictionsNone", relPath], {
+  const { stdout } = await run(bin, ["build", "--load-restrictor", "LoadRestrictionsNone", "--", relPath], {
     cwd: repoPath,
+    env: toolEnv(),
   });
   return parseManifests(stdout);
 }

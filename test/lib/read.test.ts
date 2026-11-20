@@ -188,6 +188,15 @@ describe("getStatus", () => {
 
   test("empty database", () => {
     const st = getStatus(openDb(":memory:"));
-    expect(st).toEqual({ syncRuns: [], roots: [], renderErrors: [], failedScans: [], queue: [], scanDisabled: null, rateLimitedUntil: null });
+    expect(st).toEqual({
+      syncRuns: [],
+      roots: [],
+      renderErrors: [],
+      failedScans: [],
+      queue: [],
+      scanDisabled: null,
+      rateLimitedUntil: null,
+      lastSyncError: null,
+    });
   });
 });

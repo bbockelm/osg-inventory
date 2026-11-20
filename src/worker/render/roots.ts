@@ -50,7 +50,13 @@ export function isHelmRelease(o: K8sObject): boolean {
 }
 
 function normalizeRepoPath(p: string): string {
-  return path.posix.normalize(p.replace(/^\.?\/+/, "")).replace(/^\.\/?/, "").replace(/\/+$/, "");
+  const n = path.posix.normalize(p.replace(/^\/+/, ""));
+  return n === "." ? "" : n.replace(/\/+$/, "");
+}
+
+/** True when `rel` (after resolving symlinks) stays inside the repository checkout. */
+function insideRepo(repoReal: string, abs: string): boolean {
+  return abs === repoReal || abs.startsWith(repoReal + path.sep);
 }
 
 interface QueueItem {
@@ -100,13 +106,25 @@ export async function renderAll(repoPath: string, cfg: InventoryConfig, deps: Re
       forceNamespace: false,
     }));
 
+  const repoReal = fs.realpathSync(repoPath);
   while (queue.length > 0) {
     const item = queue.shift()!;
     let real: string;
     try {
       real = fs.realpathSync(path.join(repoPath, item.path));
     } catch {
-      real = path.join(repoPath, item.path);
+      real = path.resolve(repoPath, item.path);
+    }
+    if (item.path.startsWith("..") || !insideRepo(repoReal, real)) {
+      roots.push({ cluster: item.cluster, namespace: item.namespace, path: item.path, origin: item.origin, status: "failed", ...(item.parent ? { parent: item.parent } : {}) });
+      errors.push({
+        cluster: item.cluster,
+        namespace: item.namespace,
+        path: item.path,
+        stage: item.origin === "entrypoint" ? "kustomize" : "hop",
+        message: `refused: path ${item.path} is outside the repository`,
+      });
+      continue;
     }
     const key = `${item.cluster}|${item.namespace}|${real}`;
     if (seen.has(key)) continue;

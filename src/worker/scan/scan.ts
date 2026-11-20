@@ -24,6 +24,8 @@ export interface ScanDeps {
   create: ChatCreate;
   model: string;
   workDir: string;
+  /** Where image layouts are pulled; defaults to WORK_DIR/tmp. */
+  tmpDir?: string;
   now(): Date;
   rescanAfterMs: number;
 }
@@ -44,7 +46,7 @@ function scannableContainers(ep: EndpointRow): ContainerInfo[] {
 
 export async function runScan(db: DB, ep: EndpointRow, deps: ScanDeps): Promise<"ok" | "failed"> {
   const startedAt = deps.now().toISOString();
-  const tmpRoot = path.join(deps.workDir, "tmp");
+  const tmpRoot = deps.tmpDir ?? path.join(deps.workDir, "tmp");
   fs.mkdirSync(tmpRoot, { recursive: true });
   const pulled = new Map<string, string>();
   const opened = new Map<string, OciImageFs>();

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import type { InventoryConfig, K8sObject } from "@/lib/types";
-import { run } from "../exec";
+import { run, toolEnv } from "../exec";
 import { parseManifests } from "./kustomize";
 import type { RenderDeps } from "./roots";
 
@@ -142,17 +142,15 @@ export function makeHelmRenderer(opts: { cacheDir: string; helmBin?: string }): 
     try {
       const valuesFile = path.join(tmp, "values.yaml");
       fs.writeFileSync(valuesFile, YAML.stringify(values));
-      const args = ["template", release];
-      if (src.kind === "http") args.push(src.chart, "--repo", src.repoUrl);
-      else args.push(src.ref);
+      const args = ["template", "--namespace", ctx.namespace, "--kube-version", KUBE_VERSION, "-f", valuesFile];
       if (src.version) args.push("--version", src.version);
-      args.push("--namespace", ctx.namespace, "--kube-version", KUBE_VERSION, "-f", valuesFile);
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
+      if (src.kind === "http") args.push("--repo", src.repoUrl, "--", release, src.chart);
+      else args.push("--", release, src.ref);
+      const env = toolEnv({
         HELM_CACHE_HOME: path.join(opts.cacheDir, "cache"),
         HELM_CONFIG_HOME: path.join(opts.cacheDir, "config"),
         HELM_DATA_HOME: path.join(opts.cacheDir, "data"),
-      };
+      });
       const { stdout } = await run(helm, args, { env, timeoutMs: 5 * 60_000 });
       return { objects: parseManifests(helmManifestText(stdout)), notes };
     } finally {

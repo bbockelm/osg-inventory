@@ -4,6 +4,7 @@ import { loadConfig } from "@/lib/config";
 import { openDb } from "@/lib/db/db";
 import { pickNextEndpoint } from "@/lib/db/scans";
 import { getState, setState } from "@/lib/db/syncRuns";
+import type { DB } from "@/lib/db/db";
 import type { WorkerEnv } from "@/lib/types";
 import { headCommit, syncRepo } from "./git";
 import { makeHelmRenderer } from "./render/helm";
@@ -54,6 +55,19 @@ export async function loop(
   }
 }
 
+/** Startup housekeeping: drop image layouts left by a killed scan and close sync runs a restart interrupted. */
+export function prepareWorkerState(db: DB, tmpDir: string, now: string): void {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
+  db.prepare("UPDATE sync_runs SET status='failed', error='interrupted (worker restarted)', finished_at=? WHERE status='running'").run(now);
+}
+
+/** Keep failures that happen before a sync run is recorded (git fetch, config parse) visible on /status. */
+export function recordSyncError(db: DB, err: unknown, now: string): void {
+  if (err === null || err === undefined) setState(db, "last_sync_error", null);
+  else setState(db, "last_sync_error", `${now} ${errMsg(err)}`);
+}
+
 function dockerConfigDir(registryAuth: string | undefined, workDir: string): string | undefined {
   if (!registryAuth) return undefined;
   if (path.basename(registryAuth) === "config.json") return path.dirname(registryAuth);
@@ -66,7 +80,10 @@ function dockerConfigDir(registryAuth: string | undefined, workDir: string): str
 export function startWorker(env: WorkerEnv): { stop(): Promise<void> } {
   fs.mkdirSync(env.workDir, { recursive: true });
   const db = openDb(env.dbPath);
+  prepareWorkerState(db, env.tmpDir, new Date().toISOString());
   const ac = new AbortController();
+  const DIGEST_REFRESH_MS = 30 * 60_000;
+  let lastDigestRefresh = 0;
   const images = craneImageTools({ dockerConfigDir: dockerConfigDir(env.registryAuth, env.workDir) });
   const helm = makeHelmRenderer({ cacheDir: path.join(env.workDir, "helm") });
 
@@ -87,11 +104,15 @@ export function startWorker(env: WorkerEnv): { stop(): Promise<void> } {
         }),
         now: () => new Date(),
       });
+      recordSyncError(db, null, new Date().toISOString());
       log(result.skipped ? "sync.skipped" : "sync.done", { ...result });
     },
     env.syncIntervalMs,
     ac.signal,
-    (e) => log("sync.error", { error: errMsg(e) }),
+    (e) => {
+      recordSyncError(db, e, new Date().toISOString());
+      log("sync.error", { error: errMsg(e) });
+    },
   );
 
   const scanLoop = loop(
@@ -109,8 +130,11 @@ export function startWorker(env: WorkerEnv): { stop(): Promise<void> } {
         if (wait > 0) return wait;
         setState(db, "rate_limited_until", null);
       }
-      const changed = await refreshDigests(db, images, 10, new Date());
-      if (changed > 0) log("scan.digests_changed", { changed });
+      if (Date.now() - lastDigestRefresh >= DIGEST_REFRESH_MS) {
+        lastDigestRefresh = Date.now();
+        const changed = await refreshDigests(db, images, 20, new Date());
+        if (changed > 0) log("scan.digests_changed", { changed });
+      }
       const ep = pickNextEndpoint(db, new Date().toISOString());
       if (!ep) return;
       log("scan.start", { key: ep.key });
@@ -120,6 +144,7 @@ export function startWorker(env: WorkerEnv): { stop(): Promise<void> } {
           create: nrpChatCreate(env.nrpApiBase, env.nrpApiKey),
           model: env.nrpModel,
           workDir: env.workDir,
+          tmpDir: env.tmpDir,
           now: () => new Date(),
           rescanAfterMs: env.rescanAfterMs,
         });

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { run } from "../exec";
+import { run, toolEnv } from "../exec";
 
 export interface ImageConfig {
   entrypoint: string[];
@@ -59,23 +59,22 @@ export function craneImageTools(o: { dockerConfigDir?: string; platform?: string
   const crane = process.env.CRANE_BIN ?? "crane";
   const syft = process.env.SYFT_BIN ?? "syft";
   const platform = o.platform ?? "linux/amd64";
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  if (o.dockerConfigDir) env.DOCKER_CONFIG = o.dockerConfigDir;
+  const env = toolEnv(o.dockerConfigDir ? { DOCKER_CONFIG: o.dockerConfigDir } : {});
   return {
     async digest(ref) {
       const pinned = digestFromRef(ref);
       if (pinned) return pinned;
-      return (await run(crane, ["digest", "--platform", platform, ref], { env, timeoutMs: 120_000 })).stdout.trim();
+      return (await run(crane, ["digest", "--platform", platform, "--", ref], { env, timeoutMs: 120_000 })).stdout.trim();
     },
     async config(ref) {
-      const { stdout } = await run(crane, ["config", "--platform", platform, ref], { env, timeoutMs: 120_000 });
+      const { stdout } = await run(crane, ["config", "--platform", platform, "--", ref], { env, timeoutMs: 120_000 });
       return parseImageConfig(JSON.parse(stdout));
     },
     async pull(ref, dir) {
-      await run(crane, ["pull", "--format=oci", "--platform", platform, ref, dir], { env, timeoutMs: 30 * 60_000 });
+      await run(crane, ["pull", "--format=oci", "--platform", platform, "--", ref, dir], { env, timeoutMs: 30 * 60_000 });
     },
     async sbom(dir) {
-      const { stdout } = await run(syft, ["scan", `oci-dir:${dir}`, "-o", "syft-json", "-q"], {
+      const { stdout } = await run(syft, ["scan", "-o", "syft-json", "-q", "--", `oci-dir:${dir}`], {
         env: { ...env, SYFT_CHECK_FOR_APP_UPDATE: "false" },
         timeoutMs: 30 * 60_000,
       });

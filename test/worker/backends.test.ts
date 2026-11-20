@@ -270,6 +270,13 @@ describe("matchOperator", () => {
 });
 
 describe("stableHash", () => {
+  test("ignores helm checksum/* annotations that change on every render", () => {
+    const a = { metadata: { annotations: { "checksum/secret": "aaa", keep: "1" } }, spec: { template: { metadata: { annotations: { "checksum/config": "x" } } } } };
+    const b = { metadata: { annotations: { "checksum/secret": "bbb", keep: "1" } }, spec: { template: { metadata: { annotations: { "checksum/config": "y" } } } } };
+    expect(stableHash([a])).toBe(stableHash([b]));
+    expect(stableHash([a])).not.toBe(stableHash([{ ...a, metadata: { annotations: { keep: "2" } } }]));
+  });
+
   test("ignores key order, sensitive to values", () => {
     expect(stableHash([{ a: 1, b: { c: 2, d: [1, 2] } }])).toBe(stableHash([{ b: { d: [1, 2], c: 2 }, a: 1 }]));
     expect(stableHash([{ a: 1 }])).not.toBe(stableHash([{ a: 2 }]));

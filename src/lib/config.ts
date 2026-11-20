@@ -111,6 +111,7 @@ export function loadEnv(env: Record<string, string | undefined>): WorkerEnv {
     nrpModel: opt("NRP_MODEL"),
     dbPath: opt("DB_PATH") ?? "data/inventory.db",
     workDir: opt("WORK_DIR") ?? "work",
+    tmpDir: opt("TMP_DIR") ?? `${opt("WORK_DIR") ?? "work"}/tmp`,
     registryAuth: opt("REGISTRY_AUTH"),
   };
 }

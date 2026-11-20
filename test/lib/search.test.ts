@@ -57,6 +57,13 @@ describe("parseQuery", () => {
     expect(parseQuery("Pelican>=7.10").components).toEqual([{ name: "pelican", op: ">=", version: "7.10" }]);
     expect(parseQuery("x!=1").components[0].op).toBe("!=");
   });
+
+  test("URLs, host:port and dotted names are text, not software", () => {
+    expect(parseQuery("https://web.example.org")).toEqual({ text: ["https://web.example.org"], components: [] });
+    expect(parseQuery("xrootd.example.org:1094")).toEqual({ text: ["xrootd.example.org:1094"], components: [] });
+    expect(parseQuery("hub.opensciencegrid.org/x/y:1").text).toEqual(["hub.opensciencegrid.org/x/y:1"]);
+    expect(parseQuery("osdf-origin:v7.26.2").components).toEqual([{ name: "osdf-origin", op: ":", version: "v7.26.2" }]);
+  });
 });
 
 function ep(address: string, comps: [string, string | null][], extra: Partial<Searchable> = {}): Searchable {
@@ -101,5 +108,39 @@ describe("filterEndpoints", () => {
 
   test("empty query returns everything", () => {
     expect(filterEndpoints(rows, parseQuery("")).matches).toHaveLength(4);
+  });
+
+  test("a software name nobody runs is searched as text instead", () => {
+    const withImage = [...rows, ep("echo", [], { primaryImage: "hub.example.org/pelican_platform/osdf-origin:v7.26.2", scanned: false })];
+    const r = filterEndpoints(withImage, parseQuery("osdf-origin:v7.26.2"));
+    expect(r.matches.map((x) => x.address)).toEqual(["echo"]);
+    expect(r.interpretedAsText).toEqual(["osdf-origin:v7.26.2"]);
+  });
+
+  test("low-confidence or unverified versions are 'can't tell', even when they satisfy the range", () => {
+    const r = filterEndpoints(
+      [
+        ep("lowconf", [["tomcat", "9.0.10"]], { components: [{ name: "tomcat", version: "9.0.10", confidence: "low" }] }),
+        ep("unver", [["tomcat", "9.0.10"]], { components: [{ name: "tomcat", version: "9.0.10", unverified: true }] }),
+        ep("sure", [["tomcat", "9.0.10"]]),
+      ],
+      parseQuery("tomcat<9.0.90"),
+    );
+    expect(r.matches.map((x) => x.address)).toEqual(["sure"]);
+    expect(r.versionUnknown.map((x) => x.address)).toEqual(["lowconf", "unver"]);
+  });
+
+  test("unscanned endpoints that mention the software are 'not checked'", () => {
+    const r = filterEndpoints(
+      [
+        ...rows,
+        ep("pending-tc", [], { primaryImage: "library/tomcat:9.0-jdk17", scanned: false }),
+        ep("pending-other", [], { primaryImage: "library/redis:7", scanned: false }),
+      ],
+      parseQuery("tomcat<9.0.90"),
+    );
+    expect(r.matches.map((x) => x.address)).toEqual(["alpha"]);
+    expect(r.notChecked.map((x) => x.address)).toEqual(["pending-tc"]);
+    expect(r.versionUnknown.map((x) => x.address)).toEqual(["bravo"]);
   });
 });

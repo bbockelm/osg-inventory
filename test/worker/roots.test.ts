@@ -107,6 +107,24 @@ describe("renderAll", () => {
     );
   });
 
+  test("paths that escape the repository are refused", async () => {
+    const calls: string[] = [];
+    const cfg: InventoryConfig = {
+      ...CFG,
+      entrypoints: [{ cluster: "tiger", namespace: "x", path: "../../etc", enabled: true }],
+    };
+    const r = await renderAll(FIXTURE, cfg, {
+      ...deps(),
+      kustomizeBuild: async (p) => {
+        calls.push(p);
+        return [];
+      },
+    });
+    expect(calls).toEqual([]);
+    expect(r.roots[0].status).toBe("failed");
+    expect(r.errors[0]).toMatchObject({ stage: "kustomize", message: expect.stringMatching(/outside the repository/) });
+  });
+
   test("helm renderer errors become helm render errors and a failed root", async () => {
     const r = await renderAll(FIXTURE, CFG, {
       ...deps(),

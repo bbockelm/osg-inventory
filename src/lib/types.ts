@@ -169,5 +169,7 @@ export interface WorkerEnv {
   nrpModel?: string;
   dbPath: string;
   workDir: string;
+  /** Scratch space for pulled image layouts; an emptyDir in Kubernetes, never the database volume. */
+  tmpDir: string;
   registryAuth?: string;
 }

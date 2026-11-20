@@ -179,6 +179,7 @@ export interface StatusView {
   queue: { key: string; reason: "never" | "changed" | "stale" }[];
   scanDisabled: string | null;
   rateLimitedUntil: string | null;
+  lastSyncError: string | null;
 }
 
 export function getStatus(db: DB, now: string = new Date().toISOString()): StatusView {
@@ -230,5 +231,6 @@ export function getStatus(db: DB, now: string = new Date().toISOString()): Statu
     queue,
     scanDisabled: getState(db, "scan_disabled"),
     rateLimitedUntil: getState(db, "rate_limited_until"),
+    lastSyncError: getState(db, "last_sync_error"),
   };
 }
