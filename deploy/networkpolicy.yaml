@@ -1,0 +1,20 @@
+# Only oauth2-proxy may reach the inventory: other pods in the cluster must not be able to read
+# software versions of internet-facing services without logging in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: osg-inventory-web
+spec:
+  podSelector:
+    matchLabels:
+      app: osg-inventory
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              # Label set by the oauth2-proxy chart on its pods; check it after the HelmRelease renders.
+              app.kubernetes.io/name: oauth2-proxy
+      ports:
+        - port: 3000
+          protocol: TCP

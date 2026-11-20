@@ -17,10 +17,14 @@ spec:
       labels:
         app: osg-inventory
     spec:
+      # A scan in flight may be pulling an image; give it time to clean up.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: web
           image: hub.opensciencegrid.org/CHANGE-ME/osg-inventory:CHANGE-ME
@@ -30,6 +34,10 @@ spec:
           env:
             - name: DB_PATH
               value: /data/inventory.db
+          securityContext: &hardened
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           readinessProbe:
             httpGet:
               path: /status
@@ -44,6 +52,7 @@ spec:
         - name: worker
           image: hub.opensciencegrid.org/CHANGE-ME/osg-inventory:CHANGE-ME
           command: ["node", "dist/worker/cli.mjs"]
+          securityContext: *hardened
           env:
             - name: INVENTORY_CONFIG
               value: /config/inventory.yaml
@@ -51,6 +60,9 @@ spec:
               value: /data/inventory.db
             - name: WORK_DIR
               value: /data/work
+            # Pulled image layouts live on scratch space, never on the database volume.
+            - name: TMP_DIR
+              value: /scratch
             - name: GIT_SSH_KEY_PATH
               value: /secrets/git/identity
             - name: NRP_API_BASE
@@ -72,11 +84,13 @@ spec:
             # - name: REGISTRY_AUTH
             #   value: /secrets/registry/config.json
           resources:
-            requests: { cpu: 250m, memory: 512Mi }
-            limits: { memory: 4Gi }
+            requests: { cpu: 250m, memory: 512Mi, ephemeral-storage: 2Gi }
+            limits: { memory: 4Gi, ephemeral-storage: 32Gi }
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: scratch
+              mountPath: /scratch
             - name: config
               mountPath: /config
               readOnly: true
@@ -84,6 +98,9 @@ spec:
               mountPath: /secrets/git
               readOnly: true
       volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: 30Gi
         - name: data
           persistentVolumeClaim:
             claimName: osg-inventory-data
