@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { InventoryConfig, K8sObject } from "@/lib/types";
-import { collectValues, makeHelmRenderer, resolveChartSource } from "@/worker/render/helm";
+import { collectValues, helmManifestText, makeHelmRenderer, resolveChartSource } from "@/worker/render/helm";
+import { parseManifests } from "@/worker/render/kustomize";
 
 const CFG: InventoryConfig = {
   repo: { url: "ssh://git@github.com/example/fixture-repo.git", branch: "master" },
@@ -100,6 +101,31 @@ describe("resolveChartSource", () => {
 
   test("missing source → error", () => {
     expect(resolveChartSource(hr("nope"), [], CFG)).toEqual({ error: expect.stringMatching(/HelmRepository nope/) });
+  });
+});
+
+describe("helmManifestText", () => {
+  test("drops the OCI pull preamble helm v4 prints on stdout", () => {
+    const out = [
+      "Pulled: hub.opensciencegrid.org/pelican_platform/pelican-cache:0.3.1",
+      "Digest: sha256:fe6dad6d",
+      "hub.opensciencegrid.org/pelican_platform/pelican-cache:0.3.1 contains an underscore.",
+      "",
+      "OCI artifact references (e.g. tags) do not support the plus sign (+).",
+      "---",
+      "# Source: pelican-cache/templates/deployment.yaml",
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata: {name: a}",
+      "",
+    ].join("\n");
+    expect(parseManifests(helmManifestText(out)).map((o) => o.metadata.name)).toEqual(["a"]);
+  });
+
+  test("leaves normal output alone", () => {
+    const out = "---\n# Source: x/templates/a.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n";
+    expect(helmManifestText(out)).toBe(out);
+    expect(helmManifestText("")).toBe("");
   });
 });
 

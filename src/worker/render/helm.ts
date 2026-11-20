@@ -119,6 +119,13 @@ export function collectValues(hr: K8sObject, repoObjects: K8sObject[]): { values
   return { values, notes };
 }
 
+/** helm v4 prints OCI pull messages ("Pulled:", "Digest:", warnings) on stdout before the manifests. */
+export function helmManifestText(stdout: string): string {
+  const lines = stdout.split("\n");
+  const start = lines.findIndex((l) => /^---\s*$/.test(l) || l.startsWith("# Source:") || l.startsWith("apiVersion:"));
+  return start <= 0 ? stdout : lines.slice(start).join("\n");
+}
+
 export function makeHelmRenderer(opts: { cacheDir: string; helmBin?: string }): RenderDeps["renderHelmRelease"] {
   const helm = opts.helmBin ?? process.env.HELM_BIN ?? "helm";
   return async (hr, ctx) => {
@@ -147,7 +154,7 @@ export function makeHelmRenderer(opts: { cacheDir: string; helmBin?: string }): 
         HELM_DATA_HOME: path.join(opts.cacheDir, "data"),
       };
       const { stdout } = await run(helm, args, { env, timeoutMs: 5 * 60_000 });
-      return { objects: parseManifests(stdout), notes };
+      return { objects: parseManifests(helmManifestText(stdout)), notes };
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

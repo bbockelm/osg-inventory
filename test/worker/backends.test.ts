@@ -70,6 +70,19 @@ describe("resolveBackend", () => {
     expect(w.containers.map((c) => c.primary)).toEqual([true, false]);
   });
 
+  test("per-pod Services selecting statefulset.kubernetes.io/pod-name resolve to the StatefulSet", () => {
+    const sts: K8sObject = {
+      ...deploy("central-collector", { app: "central-collector" }, { containers: [{ name: "condor", image: "htcondor/cm:24", ports: [{ containerPort: 9618 }] }] }),
+      kind: "StatefulSet",
+    };
+    const svc = service("central-collector-0", { "statefulset.kubernetes.io/pod-name": "central-collector-0" }, [{ port: 9618 }]);
+    const r = resolveBackend([{ name: "central-collector-0", port: "*" }], [svc, sts]);
+    expect(r.backend.unresolved).toBeUndefined();
+    expect(r.backend.workloads[0]).toMatchObject({ kind: "StatefulSet", name: "central-collector" });
+    const other = service("x-0", { "statefulset.kubernetes.io/pod-name": "other-0" }, [{ port: 1 }]);
+    expect(resolveBackend([{ name: "x-0", port: "*" }], [other, sts]).backend.unresolved).toMatch(/no workload/);
+  });
+
   test("StatefulSet and DaemonSet match too", () => {
     const sts: K8sObject = { ...deploy("db", { app: "db" }, { containers: [{ name: "db", image: "pg:16" }] }), kind: "StatefulSet" };
     const scope = [service("db", { app: "db" }, [{ port: 5432 }]), sts];

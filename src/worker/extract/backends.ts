@@ -111,6 +111,21 @@ function labelsMatch(selector: Record<string, string>, labels: Record<string, st
   return Object.entries(selector).every(([k, v]) => labels?.[k] === v);
 }
 
+const POD_NAME = "statefulset.kubernetes.io/pod-name";
+
+/** Selector match against a workload's pod template, understanding the per-pod label StatefulSets add at runtime. */
+function workloadMatches(selector: Record<string, string>, w: K8sObject): boolean {
+  const podName = selector[POD_NAME];
+  if (podName !== undefined) {
+    const prefix = `${w.metadata.name}-`;
+    if (w.kind !== "StatefulSet" || !podName.startsWith(prefix) || !/^\d+$/.test(podName.slice(prefix.length))) return false;
+    const rest = { ...selector };
+    delete rest[POD_NAME];
+    return labelsMatch(rest, w.spec?.template?.metadata?.labels);
+  }
+  return labelsMatch(selector, w.spec?.template?.metadata?.labels);
+}
+
 export function mountedConfigMaps(podSpec: any, scope: K8sObject[]): K8sObject[] {
   const names = new Set<string>();
   for (const v of podSpec?.volumes ?? []) {
@@ -161,9 +176,7 @@ export function resolveBackend(
         : ports.find((p) => (typeof ref.port === "number" ? p.port === ref.port : p.name === ref.port))) ?? ports[0];
     const targetPort: string | number | undefined = sp ? (sp.targetPort ?? sp.port) : undefined;
 
-    const matches = scope.filter(
-      (o) => WORKLOAD_KINDS.has(o.kind) && labelsMatch(selector, o.spec?.template?.metadata?.labels),
-    );
+    const matches = scope.filter((o) => WORKLOAD_KINDS.has(o.kind) && workloadMatches(selector, o));
     if (matches.length === 0) {
       reasons.push(`no workload matches the selector of service ${ref.name}`);
       continue;
