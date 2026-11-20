@@ -1,0 +1,12 @@
+# TLS certificate for the hostname, as other osgdev apps get theirs (e.g. manifests/development/analytics).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dependency-track-cert
+spec:
+  dnsNames:
+    - dependency-track.osgdev.chtc.io
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  secretName: dependency-track-cert

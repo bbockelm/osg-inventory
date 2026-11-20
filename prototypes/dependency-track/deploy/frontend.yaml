@@ -1,0 +1,70 @@
+# Dependency-Track web UI (static files behind nginx). The browser calls the API on the same
+# hostname under /api, which oauth2-proxy routes to the API server, so both sit behind one login.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dependency-track-frontend
+  labels:
+    app: dependency-track
+    component: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dependency-track
+      component: frontend
+  template:
+    metadata:
+      labels:
+        app: dependency-track
+        component: frontend
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101 # nginx in the image
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: frontend
+          image: ghcr.io/dependencytrack/frontend:5.2.2
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # Written into the UI's config.json at startup (so the root filesystem stays writable).
+            - name: API_BASE_URL
+              value: https://dependency-track.osgdev.chtc.io
+            # Optional, untested: per-person accounts through CILogon (see apiserver.yaml).
+            # - name: OIDC_ISSUER
+            #   value: https://cilogon.org
+            # - name: OIDC_CLIENT_ID
+            #   value: CHANGE-ME
+            # - name: OIDC_SCOPE
+            #   value: "openid email org.cilogon.userinfo"
+            # - name: OIDC_FLOW
+            #   value: code
+            # - name: OIDC_LOGIN_BUTTON_TEXT
+            #   value: Log in with CILogon
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dependency-track-frontend
+spec:
+  selector:
+    app: dependency-track
+    component: frontend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

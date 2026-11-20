@@ -1,0 +1,74 @@
+# Prototype: OWASP Dependency-Track 5 as the store and UI for the OSG inventory.
+# Based on the official v5 quickstart (https://dependencytrack.github.io/docs/next/tutorials/quickstart/).
+#
+#   docker compose -f prototypes/dependency-track/compose.yaml up -d
+#   UI:  http://localhost:8081   (first login admin/admin, then a forced password change;
+#                                 push.ts does that change for you and saves the password)
+#   Alerts received by the stand-in webhook: http://localhost:8082
+#   API: http://localhost:8080   (OpenAPI at /api/openapi.json)
+#
+# Then load the inventory into it:
+#   npx tsx prototypes/dependency-track/push.ts
+name: osg-dependency-track
+
+services:
+  apiserver:
+    image: ghcr.io/dependencytrack/apiserver:5.2.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    environment:
+      DT_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/dtrack"
+      DT_DATASOURCE_USERNAME: "dtrack"
+      DT_DATASOURCE_PASSWORD: "dtrack"
+      # No usage reports to the Dependency-Track project from a new instance (configure.ts also turns it off).
+      DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED: "false"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - "apiserver-data:/data"
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/dependencytrack/frontend:5.2.2
+    environment:
+      # The URL the browser uses to reach the API server.
+      API_BASE_URL: "http://localhost:8080"
+    ports:
+      - "127.0.0.1:8081:8080"
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: "dtrack"
+      POSTGRES_USER: "dtrack"
+      POSTGRES_PASSWORD: "dtrack"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    volumes:
+      - "postgres-data:/var/lib/postgresql"
+
+  # Stand-in for the security team's channel: DT's webhook notifications land here.
+  # Received alerts: http://localhost:8082 (or `docker compose ... logs alert-sink`).
+  alert-sink:
+    image: node:22-alpine
+    command: ["node", "/app/alert-sink.mjs"]
+    volumes:
+      - "./alert-sink.mjs:/app/alert-sink.mjs:ro"
+      - "alert-data:/data"
+    ports:
+      - "127.0.0.1:8082:9000"
+    restart: unless-stopped
+
+volumes:
+  apiserver-data: {}
+  postgres-data: {}
+  alert-data: {}

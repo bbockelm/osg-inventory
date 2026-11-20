@@ -1,0 +1,21 @@
+# Example manifests for running the Dependency-Track prototype in tiger's osgdev namespace,
+# next to the OSG inventory. Copy into tiger-osg-config as manifests/development/dependency-track/
+# (and list it in manifests/development/kustomization.yaml) in a separate PR, then:
+#
+#   1. Set the access group: allowed_groups in oauth2-proxy-helmrelease.yaml (CHANGE-ME).
+#      Dependency-Track lists internet-facing services with their known vulnerabilities:
+#      never ship it open to every CILogon account.
+#   2. The hostname dependency-track.osgdev.chtc.io appears in certificate.yaml,
+#      oauth2-proxy-helmrelease.yaml (twice) and frontend.yaml (API_BASE_URL); change all four together.
+#   3. Create the two SealedSecrets in sealed-secrets.README.md and add them to resources below.
+#   4. After Flux applies it, claim the admin account and load the data from your laptop
+#      (see "Running it on tiger" in ../README.md).
+resources:
+  - postgres.yaml
+  - apiserver.yaml
+  - frontend.yaml
+  - certificate.yaml
+  - oauth2-proxy-helmrelease.yaml
+  - networkpolicy.yaml
+  # - dependency-track-kek.sealed.yaml
+  # - dependency-track-oauth2.sealed.yaml

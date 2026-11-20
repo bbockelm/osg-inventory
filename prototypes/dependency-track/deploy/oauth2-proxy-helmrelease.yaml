@@ -1,0 +1,51 @@
+# Login in front of Dependency-Track, following manifests/base/traefik/oauth2-proxy-helm.yaml.
+# One hostname: /api goes to the API server, everything else to the UI. Tested locally with the
+# same oauth2-proxy version (v7.1.3, chart 4.1.0): the path is kept as is, and the UI's own
+# Authorization header passes through to the API server.
+#
+# Never ship this without a group restriction. Replace CHANGE-ME with the CILogon/COmanage group
+# that may see it (the same group as the inventory's, most likely).
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: oauth2-proxy
+spec:
+  interval: 30m0s
+  url: https://oauth2-proxy.github.io/manifests
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: dependency-track-proxy
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: oauth2-proxy
+      version: 4.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: oauth2-proxy
+  values:
+    ingress:
+      enabled: true
+      pathType: Prefix
+      hosts: ["dependency-track.osgdev.chtc.io"]
+      annotations:
+        traefik.ingress.kubernetes.io/router.tls: "true"
+      tls:
+        - hosts: ["dependency-track.osgdev.chtc.io"]
+          secretName: dependency-track-cert
+    config:
+      existingSecret: dependency-track-oauth2
+      configFile: |-
+        provider = "oidc"
+        provider_display_name = "Login with CILogon"
+        skip_provider_button = true
+        oidc_issuer_url = "https://cilogon.org"
+        upstreams = ["http://dependency-track-apiserver:8080/api/", "http://dependency-track-frontend:8080/"]
+        reverse_proxy = true
+        scope = "openid email org.cilogon.userinfo"
+        allowed_groups = ["CHANGE-ME"]
+        email_domains = ["*"]

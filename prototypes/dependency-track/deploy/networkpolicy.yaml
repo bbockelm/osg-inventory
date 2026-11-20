@@ -1,0 +1,165 @@
+# Network policies for Dependency-Track.
+#
+# osgdev denies all pod traffic in both directions unless a policy allows it (`default-deny` in
+# CHTC/tiger-cluster-config, tenants/osg/development/network.yaml), so every connection is allowed
+# at both ends here. Already allowed elsewhere, nothing to add:
+# - Traefik -> oauth2-proxy, and oauth2-proxy -> anywhere (CILogon, the API server, the UI):
+#   `oauth2-connectivity` in tiger-osg-config's base/traefik/networkpolicy.yaml, for every pod
+#   labelled app=oauth2-proxy.
+# The DNS rules repeat the namespace's own `allow-dns-access`, so these pods keep working if that
+# namespace-wide policy ever changes. `kubectl port-forward` (configure.ts, push.ts) is not affected
+# by network policies.
+#
+# The database rules follow base/topology-v2/networkpolicy.yaml, which runs the same kind of Crunchy
+# PostgresCluster (backups to a volume) in osgdev.
+#
+# Pod labels of oauth2-proxy chart 4.1.0 (checked with `helm template`): app=oauth2-proxy and
+# release=<HelmRelease name>.
+---
+# API server. In: only its own login proxy (not Traefik directly, not the inventory's proxy).
+# Out: its database, and HTTPS to public addresses for the vulnerability feeds (NVD, OSV, EPSS,
+# CISA/ENISA) and for alerts (Slack, Teams, ...). Pod, service and other private ranges stay closed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dependency-track-apiserver
+spec:
+  podSelector:
+    matchLabels:
+      app: dependency-track
+      component: apiserver
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: oauth2-proxy
+              release: dependency-track-proxy
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              postgres-operator.crunchydata.com/cluster: dependency-track-db
+              postgres-operator.crunchydata.com/data: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # IPv4 only, like base/topology-v2: tiger hands out public IPv6 addresses (MetalLB), so an
+    # IPv6 "public" rule could reach in-cluster addresses.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# UI (static files). In: only its own login proxy. Out: nothing (the default-deny stays in force).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dependency-track-frontend
+spec:
+  podSelector:
+    matchLabels:
+      app: dependency-track
+      component: frontend
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: oauth2-proxy
+              release: dependency-track-proxy
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# Database: the only client outside the Postgres cluster is the API server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dependency-track-db-app-ingress
+spec:
+  podSelector:
+    matchLabels:
+      postgres-operator.crunchydata.com/cluster: dependency-track-db
+      postgres-operator.crunchydata.com/data: postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: dependency-track
+              component: apiserver
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# Database peers: replication, the Patroni REST API, and pgBackRest between the instance and
+# repo-host pods; plus DNS, since pgBackRest addresses the repo host by name.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dependency-track-db-internal
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: postgres-operator.crunchydata.com/cluster, operator: In, values: [dependency-track-db] }
+      - { key: postgres-operator.crunchydata.com/data, operator: In, values: [postgres, pgbackrest] }
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: postgres-operator.crunchydata.com/cluster, operator: In, values: [dependency-track-db] }
+              - { key: postgres-operator.crunchydata.com/data, operator: In, values: [postgres, pgbackrest] }
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - { key: postgres-operator.crunchydata.com/cluster, operator: In, values: [dependency-track-db] }
+              - { key: postgres-operator.crunchydata.com/data, operator: In, values: [postgres, pgbackrest] }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Database to the Kubernetes API: Patroni keeps the leader lock there (without it the instance never
+# becomes primary), and the backup jobs run pgBackRest through it. Calico's `destination.services`
+# resolves the `kubernetes` Service, which plain NetworkPolicies cannot express. Scoped to this
+# cluster: a bare `data == "postgres"` would also select other Postgres clusters in osgdev.
+apiVersion: crd.projectcalico.org/v1
+kind: NetworkPolicy
+metadata:
+  name: dependency-track-db-api-egress
+spec:
+  selector: >-
+    postgres-operator.crunchydata.com/cluster == "dependency-track-db" &&
+    (postgres-operator.crunchydata.com/data == "postgres" ||
+    postgres-operator.crunchydata.com/pgbackrest-repo == "repo1")
+  types:
+    - Egress
+  egress:
+    - action: Allow
+      destination:
+        services:
+          name: kubernetes
+          namespace: default

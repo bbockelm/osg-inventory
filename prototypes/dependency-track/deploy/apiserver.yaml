@@ -1,0 +1,118 @@
+# Dependency-Track API server. Only oauth2-proxy (path /api) reaches it; configure.ts and push.ts
+# reach it with `kubectl port-forward`, which network policies do not apply to.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dependency-track-apiserver
+  labels:
+    app: dependency-track
+    component: apiserver
+spec:
+  # One instance: it schedules its own background work (mirroring, analysis) in the database.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dependency-track
+      component: apiserver
+  template:
+    metadata:
+      labels:
+        app: dependency-track
+        component: apiserver
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: apiserver
+          image: ghcr.io/dependencytrack/apiserver:5.2.2
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management # health checks
+              containerPort: 9000
+          env:
+            - name: DB_HOST
+              valueFrom: { secretKeyRef: { name: dependency-track-db-pguser-dtrack, key: host } }
+            - name: DB_PORT
+              valueFrom: { secretKeyRef: { name: dependency-track-db-pguser-dtrack, key: port } }
+            - name: DB_NAME
+              valueFrom: { secretKeyRef: { name: dependency-track-db-pguser-dtrack, key: dbname } }
+            # The operator's Postgres only accepts TLS connections; "require" encrypts without
+            # checking the operator's self-signed certificate.
+            - name: DT_DATASOURCE_URL
+              value: "jdbc:postgresql://$(DB_HOST):$(DB_PORT)/$(DB_NAME)?sslmode=require"
+            - name: DT_DATASOURCE_USERNAME
+              valueFrom: { secretKeyRef: { name: dependency-track-db-pguser-dtrack, key: user } }
+            - name: DT_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: dependency-track-db-pguser-dtrack, key: password } }
+            # Encrypts the secrets DT stores (e.g. a Slack webhook URL). Kept in a SealedSecret rather
+            # than generated on a volume, so losing the pod's storage never makes them unreadable.
+            - name: DT_SECRET_MANAGEMENT_DATABASE_KEK
+              valueFrom: { secretKeyRef: { name: dependency-track-kek, key: kek } }
+            # No usage reports to the Dependency-Track project (on by default).
+            - name: DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED
+              value: "false"
+            # Optional, untested: per-person accounts through CILogon instead of a shared login.
+            # Needs a CILogon client registered as a public client, the same values in frontend.yaml,
+            # and a DT team mapped to the group. See "Running it on tiger" in ../README.md.
+            # - name: DT_OIDC_ENABLED
+            #   value: "true"
+            # - name: DT_OIDC_ISSUER
+            #   value: https://cilogon.org
+            # - name: DT_OIDC_CLIENT_ID
+            #   value: CHANGE-ME
+            # - name: DT_OIDC_USERNAME_CLAIM
+            #   value: email
+            # - name: DT_OIDC_USER_PROVISIONING
+            #   value: "true"
+            # - name: DT_OIDC_TEAM_SYNCHRONIZATION
+            #   value: "true"
+            # - name: DT_OIDC_TEAMS_CLAIM
+            #   value: isMemberOf
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # The first start runs database migrations before it reports started.
+          startupProbe:
+            httpGet: { path: /health/started, port: management }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health/ready, port: management }
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: { path: /health/live, port: management }
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            # The JVM sizes its heap to 80% of the memory limit. Idle it used about 650 MiB locally;
+            # BOM uploads are held in memory while they are processed.
+            requests: { cpu: 500m, memory: 1536Mi }
+            limits: { memory: 3Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        # Working files only (uploads being processed, large notifications); nothing to keep.
+        - name: data
+          emptyDir:
+            sizeLimit: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dependency-track-apiserver
+spec:
+  selector:
+    app: dependency-track
+    component: apiserver
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

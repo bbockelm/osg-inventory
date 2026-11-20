@@ -49,3 +49,7 @@ next-env.d.ts
 
 # impeccable live-server scratch
 /.impeccable/live/
+
+# Dependency-Track prototype: local credentials and SBOM cache
+/prototypes/dependency-track/.dt-admin-password*
+/prototypes/dependency-track/.cache/

@@ -1,0 +1,43 @@
+# Dependency-Track's database, run by the Crunchy Postgres operator already on tiger.
+# Postgres 15 with the image versions other PostgresClusters in tiger-osg-config use;
+# DT 5.2.2 was tested against Postgres 15. The operator creates the Secret
+# dependency-track-db-pguser-dtrack (host, port, dbname, user, password) that apiserver.yaml reads.
+#
+# Everything in it can be rebuilt by configure.ts and push.ts, so backups go to a volume in the
+# namespace rather than S3; add an S3 repo like harbor-dev-4-db's if the data starts to matter.
+# Size: the local prototype's database is about 2.4 GB with the full inventory and NVD/OSV mirrored.
+apiVersion: postgres-operator.crunchydata.com/v1beta1
+kind: PostgresCluster
+metadata:
+  name: dependency-track-db
+spec:
+  image: registry.developers.crunchydata.com/crunchydata/crunchy-postgres:ubi8-15.3-3
+  postgresVersion: 15
+  users:
+    - name: dtrack
+      databases: ["dtrack"]
+  instances:
+    - name: instance1
+      replicas: 1
+      dataVolumeClaimSpec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: 3x-replica-hdd-raddus
+        resources:
+          requests:
+            storage: 20Gi
+  backups:
+    pgbackrest:
+      image: registry.developers.crunchydata.com/crunchydata/crunchy-pgbackrest:ubi8-2.45-3
+      global:
+        repo1-retention-full: "2"
+      repos:
+        - name: repo1
+          schedules:
+            full: "0 3 * * 0" # Sundays 03:00
+          volume:
+            volumeClaimSpec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: 3x-replica-hdd-raddus
+              resources:
+                requests:
+                  storage: 20Gi
