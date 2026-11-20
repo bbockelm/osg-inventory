@@ -261,6 +261,8 @@ To send these somewhere real, re-run `configure.ts` with the destination, e.g.
 [`deploy/`](deploy/) has example manifests for the `osgdev` namespace, next to the inventory's own
 ([`../../deploy/`](../../deploy/)). Both sit behind oauth2-proxy with CILogon, limited to one
 COmanage group: they list internet-facing services, their versions and their known vulnerabilities.
+Both run there now, at https://dependency-track.osgdev.chtc.io and
+https://osg-inventory.osgdev.chtc.io (tiger-osg-config, `manifests/development/`).
 
 ```
 https://dependency-track.osgdev.chtc.io ── oauth2-proxy (CILogon, group CHANGE-ME)
@@ -271,6 +273,7 @@ https://dependency-track.osgdev.chtc.io ── oauth2-proxy (CILogon, group CHAN
 | File | What |
 |---|---|
 | `postgres.yaml` | Postgres 15 run by the Crunchy operator; weekly backups to a volume (the data can be rebuilt) |
+| `postgres-init-sql.configmap.yaml` | run once by the operator: makes `dtrack` the owner of its database, which DT needs to create its tables |
 | `apiserver.yaml` | DT API server, 1 replica, 1.5–3 GiB; database login from the operator's Secret; telemetry off |
 | `frontend.yaml` | the UI; `API_BASE_URL` is the public hostname, since the proxy serves `/api` on the same host |
 | `oauth2-proxy-helmrelease.yaml` | the login, with `/api/` routed to the API server and everything else to the UI |
@@ -299,6 +302,26 @@ Tested locally, without a cluster (2026-11-20):
   pods to either site or the database, either app to other pods in the cluster. The inventory's
   previous policy failed 4 of them (its proxy label was wrong and its worker had no way out).
 
+What the local tests missed, found on the first deploy to tiger (2026-11-20) and fixed here:
+
+- **No default storage class on tiger:** the inventory's volume never bound until it named one
+  (`3x-replica-hdd-raddus`, as the database already did).
+- **Database ownership:** the operator creates `dtrack` as an ordinary user, and on Postgres 15 only
+  the database owner may create tables in `public`, so DT's first migration failed with
+  "permission denied for schema public". Locally, compose runs Postgres with `dtrack` as its
+  superuser, which hid this. `postgres-init-sql.configmap.yaml` makes `dtrack` the owner.
+- **The inventory worker's scratch directory:** at startup the worker deleted and recreated
+  `TMP_DIR`, which fails when it is a volume's mount point. The worker now empties it instead, and
+  `TMP_DIR` points at a subdirectory, which also works with image 0.1.0.
+- **Services on tiger itself:** the simulation treated OSG's Harbor as an outside host. Inside the
+  cluster, a tiger LoadBalancer address leads to the serving pods' private addresses, which the
+  inventory's egress rule blocks, so its first sync hung on every Harbor chart. The policy now
+  names Harbor's Traefik pods and the S3 gateway Harbor redirects downloads to.
+- **CILogon groups:** the login proxies saw no groups until the CILogon client in COmanage was
+  given a `groups` claim (source Groups, JSON array).
+
+After these, the inventory's first sync found the same 300 endpoints as locally.
+
 Steps:
 
 1. Pick the COmanage group and set `allowed_groups`; check the hostname (four places, listed in
@@ -315,13 +338,16 @@ Steps:
    npx tsx prototypes/dependency-track/push.ts --dt http://localhost:18080
    ```
 
-   The admin password lands in `.dt-admin-password-localhost-18080`. Add `--webhook` (and
+   The admin password lands in `prototypes/dependency-track/.dt-admin-password-localhost-18080`
+   (git-ignored, mode 600). Add `--webhook` (and
    `--publisher`) to `configure.ts` once there is a real channel for the alerts; the local
    `alert-sink` is not deployed.
 5. Give the others access inside DT: either one shared account with only the view permissions
    (**Administration → Access Management → Teams**), or per-person accounts through CILogon (the
-   commented `DT_OIDC_*` and `OIDC_*` settings in `apiserver.yaml` and `frontend.yaml`; untested,
-   and CILogon must register that client as a public client).
+   commented `DT_OIDC_*` and `OIDC_*` settings in `apiserver.yaml` and `frontend.yaml`; untested).
+   DT's UI runs that login in the browser, so it needs a second CILogon client registered as a
+   public client (no secret), with the same `groups` claim. It adds personal accounts; it does not
+   replace the proxy, which keeps everyone outside the group from reaching DT at all.
 
 Differences from the local instance: there is no OpenSearch demo policy, so the digest is
 worklist-only; the vulnerability feeds take a while to mirror on first start (NVD the longest), so

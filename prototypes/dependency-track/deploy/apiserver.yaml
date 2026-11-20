@@ -72,8 +72,9 @@ spec:
             #   value: "true"
             # - name: DT_OIDC_TEAM_SYNCHRONIZATION
             #   value: "true"
+            # The CILogon client must release COmanage groups as a `groups` claim (a JSON array).
             # - name: DT_OIDC_TEAMS_CLAIM
-            #   value: isMemberOf
+            #   value: groups
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

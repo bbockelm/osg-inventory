@@ -1,0 +1,30 @@
+---
+# Run once by PGO as the `postgres` superuser (spec.databaseInitSQL in postgres.yaml), against the
+# `postgres` database. Same fix as tiger-osg-config's base/topology-v2/postgres-init-sql.configmap.yaml.
+#
+# PGO creates `dtrack` with CREATE DATABASE as `postgres` and only grants the `dtrack` role
+# privileges on it. On PostgreSQL 15 the `public` schema is owned by `pg_database_owner` and PUBLIC
+# no longer holds CREATE on it, so the API server's first Flyway migration died with:
+#
+#   ERROR: permission denied for schema public
+#
+# Making `dtrack` the database owner makes it the effective owner of `public`, which also covers
+# the migrations' `CREATE EXTENSION IF NOT EXISTS pg_trgm` (a trusted extension).
+#
+# A plain resource rather than a configMapGenerator: spec.databaseInitSQL needs a stable name.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dependency-track-db-init-sql
+data:
+  init.sql: |
+    -- Without this psql exits 0 on failure, and PGO would record the init as
+    -- done instead of retrying on the next reconcile.
+    \set ON_ERROR_STOP on
+
+    ALTER DATABASE "dtrack" OWNER TO "dtrack";
+
+    -- Redundant while `public` is owned by pg_database_owner, but keeps the
+    -- grant explicit if a restored dump leaves `public` owned by postgres.
+    \c dtrack
+    GRANT ALL ON SCHEMA public TO "dtrack";

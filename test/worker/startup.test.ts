@@ -24,6 +24,24 @@ describe("prepareWorkerState", () => {
     });
   });
 
+  // In Kubernetes TMP_DIR is an emptyDir mount: the worker (uid 1000) may empty it but cannot remove
+  // the mount point from its parent. A read-only parent reproduces that. Root ignores permissions.
+  test.skipIf(process.getuid?.() === 0)("empties a scratch dir it cannot remove (a mount point)", () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "mount-"));
+    const tmp = path.join(parent, "scratch");
+    fs.mkdirSync(path.join(tmp, "img-abc", "oci"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "img-abc", "oci", "blob"), "x");
+    fs.writeFileSync(path.join(tmp, "stray-file"), "x");
+    fs.chmodSync(parent, 0o555);
+    try {
+      prepareWorkerState(openDb(":memory:"), tmp, "2026-11-19T01:00:00Z");
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    } finally {
+      fs.chmodSync(parent, 0o755);
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   test("missing scratch dir is created", () => {
     const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "scratch-")), "nested");
     prepareWorkerState(openDb(":memory:"), tmp, "2026-11-19T01:00:00Z");

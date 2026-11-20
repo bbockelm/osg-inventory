@@ -29,6 +29,9 @@ printf '%s' "$NRP_API_KEY" | kubectl create secret generic osg-inventory-nrp --n
 
 Register an OIDC client at https://cilogon.org/oauth2/register with the redirect URL
 `https://CHANGE-ME.osg-htc.org/oauth2/callback` and the scopes `openid email org.cilogon.userinfo`.
+`allowed_groups` checks the `groups` claim, which CILogon only sends once the client is given one
+in COmanage (a claim named `groups`, source Groups, as a JSON array). Without it every login is
+refused, members of the group included.
 
 ```bash
 kubectl create secret generic osg-inventory-oauth2 --namespace NAMESPACE --dry-run=client \
@@ -51,3 +54,11 @@ opens what the worker needs: SSH (22) and HTTPS (443) to public IPv4 addresses, 
 
 Policies cannot name hosts, so a new destination on another port (a registry on :5000, a chart
 repository over plain HTTP) needs that port added to the `osg-inventory-egress` policy.
+
+Services that run on tiger itself are the exception. From inside the cluster, a tiger
+LoadBalancer address is translated to the serving pods' own `10.x` addresses, which the
+public-address rule excludes on purpose. So OSG's Harbor (`hub.opensciencegrid.org`,
+`hub.osg-htc.org`: the `osg` namespace's Traefik) and the S3 storage its downloads redirect to
+(`s3.harbor.chtc.io`: Rook's object gateway in `rook-ceph-raddus`) each have a rule naming those
+pods. Without them the first sync hangs on every chart from Harbor. A new destination hosted on
+tiger needs a rule like these.

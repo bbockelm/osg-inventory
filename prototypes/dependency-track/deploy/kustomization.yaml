@@ -12,6 +12,7 @@
 #      (see "Running it on tiger" in ../README.md).
 resources:
   - postgres.yaml
+  - postgres-init-sql.configmap.yaml
   - apiserver.yaml
   - frontend.yaml
   - certificate.yaml

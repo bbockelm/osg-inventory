@@ -57,8 +57,10 @@ export async function loop(
 
 /** Startup housekeeping: drop image layouts left by a killed scan and close sync runs a restart interrupted. */
 export function prepareWorkerState(db: DB, tmpDir: string, now: string): void {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  // Empty the directory rather than remove it: it may be a mount point (an emptyDir), which the
+  // worker can clear but not delete.
   fs.mkdirSync(tmpDir, { recursive: true });
+  for (const entry of fs.readdirSync(tmpDir)) fs.rmSync(path.join(tmpDir, entry), { recursive: true, force: true });
   db.prepare("UPDATE sync_runs SET status='failed', error='interrupted (worker restarted)', finished_at=? WHERE status='running'").run(now);
 }
 

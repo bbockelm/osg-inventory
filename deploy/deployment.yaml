@@ -63,8 +63,10 @@ spec:
             - name: WORK_DIR
               value: /data/work
             # Pulled image layouts live on scratch space, never on the database volume.
+            # A subdirectory, not the mount point: up to 0.1.0 the worker deletes and recreates
+            # TMP_DIR at startup, and uid 1000 cannot remove /scratch itself (EACCES).
             - name: TMP_DIR
-              value: /scratch
+              value: /scratch/tmp
             - name: GIT_SSH_KEY_PATH
               value: /secrets/git/identity
             - name: NRP_API_BASE

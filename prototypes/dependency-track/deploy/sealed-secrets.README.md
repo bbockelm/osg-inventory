@@ -23,7 +23,8 @@ Register an OIDC client at https://cilogon.org/oauth2/register with the redirect
 `https://dependency-track.osgdev.chtc.io/oauth2/callback` and the scopes
 `openid email org.cilogon.userinfo`. One client may serve both sites, if you list both
 redirect URLs (this one and the inventory's) when registering it. Give each site its own
-cookie secret.
+cookie secret. The client needs the `groups` claim described in the inventory's
+[`deploy/sealed-secrets.README.md`](../../../deploy/sealed-secrets.README.md).
 
 ```bash
 kubectl create secret generic dependency-track-oauth2 --namespace NAMESPACE --dry-run=client \

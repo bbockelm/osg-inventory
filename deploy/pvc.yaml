@@ -1,9 +1,12 @@
+# SQLite database and the worker's git checkout. Tiger has no default StorageClass, so the class
+# must be named; same class as the other osgdev databases (dependency-track-db, topology-v2).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: osg-inventory-data
 spec:
   accessModes: ["ReadWriteOnce"]
+  storageClassName: 3x-replica-hdd-raddus
   resources:
     requests:
       storage: 20Gi

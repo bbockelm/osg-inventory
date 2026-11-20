@@ -144,7 +144,9 @@ CILogon account. [`deploy/sealed-secrets.README.md`](deploy/sealed-secrets.READM
 lists the secrets to create. [`deploy/networkpolicy.yaml`](deploy/networkpolicy.yaml) fits a
 namespace that denies all traffic by default, as osgdev does: only the login proxy may reach the
 pod, and the worker may reach public addresses on ports 22 and 443 (GitHub, the NRP LLM API,
-registries, chart repositories).
+registries, chart repositories), plus OSG's Harbor and its S3 storage, which run on tiger itself.
+These manifests run in tiger's `osgdev` namespace at https://osg-inventory.osgdev.chtc.io
+(tiger-osg-config, `manifests/development/osg-inventory/`).
 
 ### Container image
 

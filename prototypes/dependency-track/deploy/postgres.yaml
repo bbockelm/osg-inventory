@@ -13,6 +13,12 @@ metadata:
 spec:
   image: registry.developers.crunchydata.com/crunchydata/crunchy-postgres:ubi8-15.3-3
   postgresVersion: 15
+  # Makes `dtrack` the owner of its database, which PG15 needs before DT can create tables; see
+  # postgres-init-sql.configmap.yaml. PGO runs it once as superuser and records completion in
+  # status.databaseInitSQL (clear that field to run it again).
+  databaseInitSQL:
+    name: dependency-track-db-init-sql
+    key: init.sql
   users:
     - name: dtrack
       databases: ["dtrack"]

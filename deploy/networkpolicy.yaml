@@ -35,7 +35,8 @@ spec:
 # container registries and chart repositories (all HTTPS or OCI on 443; see sealed-secrets.README.md).
 # Policies cannot name hosts, so both ports are open to public addresses only: pod, service and
 # other private ranges stay closed, so the pod cannot reach anything else in the cluster.
-# CHTC's public range is not excluded: hub.opensciencegrid.org and other CHTC services live there.
+# CHTC's public range is not excluded, for CHTC services outside tiger. Services on tiger itself need
+# their own rule (see the last two below).
 # IPv4 only, like base/topology-v2: tiger hands out public IPv6 addresses (MetalLB), so an IPv6
 # "public" rule could reach in-cluster addresses. GitHub has no IPv6; the other clients fall back to IPv4.
 apiVersion: networking.k8s.io/v1
@@ -64,5 +65,35 @@ spec:
       ports:
         - protocol: TCP
           port: 22
+        - protocol: TCP
+          port: 443
+    # hub.opensciencegrid.org and hub.osg-htc.org (OSG's Harbor: charts and images) are served by the
+    # osg namespace's Traefik on a tiger LoadBalancer address (128.105.82.132). From inside the cluster
+    # that address is translated to the Traefik pods' own 10.x addresses, which the rule above
+    # excludes, so allow those pods directly. Its allow-traefik-ingress accepts 443 from anywhere.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: osg
+          podSelector:
+            matchLabels:
+              app: traefik
+      ports:
+        - protocol: TCP
+          port: 443
+    # Harbor hands out chart and image layers as redirects to its S3 storage, s3.harbor.chtc.io
+    # (128.105.82.190): Rook's Ceph object gateway for Harbor, LoadBalancer
+    # rook-ceph-raddus-rgw-harbor-s3-lb in CHTC/tiger-cluster-config
+    # (manifests/base/rook-ceph-raddus/harbor-object-store-service.yaml). Same translation to pod
+    # addresses as above; that namespace has no network policies.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rook-ceph-raddus
+          podSelector:
+            matchLabels:
+              app: rook-ceph-rgw
+              rook_object_store: harbor
+      ports:
         - protocol: TCP
           port: 443
