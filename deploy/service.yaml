@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: osg-inventory
+spec:
+  selector:
+    app: osg-inventory
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

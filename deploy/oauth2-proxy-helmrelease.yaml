@@ -1,0 +1,48 @@
+# Login in front of the inventory, following manifests/base/traefik/oauth2-proxy-helm.yaml.
+# The inventory lists software versions of internet-facing services: never ship this
+# without a group restriction. Replace CHANGE-ME with the CILogon/COmanage group that
+# may see it, and the hostname.
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: oauth2-proxy
+spec:
+  interval: 30m0s
+  url: https://oauth2-proxy.github.io/manifests
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: osg-inventory-proxy
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: oauth2-proxy
+      version: 4.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: oauth2-proxy
+  values:
+    ingress:
+      enabled: true
+      pathType: Prefix
+      hosts: ["CHANGE-ME.osg-htc.org"]
+      annotations:
+        traefik.ingress.kubernetes.io/router.tls: "true"
+      tls:
+        - hosts: ["CHANGE-ME.osg-htc.org"]
+          secretName: osg-inventory-cert
+    config:
+      existingSecret: osg-inventory-oauth2
+      configFile: |-
+        provider = "oidc"
+        provider_display_name = "Login with CILogon"
+        skip_provider_button = true
+        oidc_issuer_url = "https://cilogon.org"
+        upstreams = ["http://osg-inventory:80"]
+        reverse_proxy = true
+        scope = "openid email org.cilogon.userinfo"
+        allowed_groups = ["CHANGE-ME"]
+        email_domains = ["*"]

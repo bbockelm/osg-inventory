@@ -1,36 +1,109 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# OSG Inventory
 
-## Getting Started
+A website that lists every externally reachable endpoint defined in the OSG GitOps
+repository ([tiger-osg-config](https://github.com/opensciencegrid/tiger-osg-config)),
+across all clusters and namespaces. For each one it shows the important software behind
+it, with versions, so the security team can answer "where are we running Tomcat < 9.0.90?"
+in one search.
 
-First, run the development server:
+- **Endpoints** come from rendering the repository the way Flux does: Ingresses, Traefik
+  IngressRoutes and IngressRouteTCPs, LoadBalancer Services, and hostNetwork/hostPort
+  workloads (the OSDF Pelican/XRootD servers).
+- **Software and versions** come from reading each container image (never running it):
+  a syft SBOM, the image config, files inside the image, and the command, args, ports and
+  config in the manifests. An NRP-hosted open-weight model picks out what matters (the
+  server, framework and runtime, not openssl or tar) and must cite evidence for every
+  version. Versions it cannot back up are marked unverified.
+
+Design: [`docs/superpowers/specs/2026-11-19-osg-inventory-design.md`](docs/superpowers/specs/2026-11-19-osg-inventory-design.md).
+
+## How it runs
+
+One image, two processes sharing a SQLite database:
+
+| Process | Command | Job |
+| --- | --- | --- |
+| web | `next start` | The table, search and `/status`. Opens the database read-only. |
+| worker | `node dist/worker/cli.mjs` | **Sync** every 10 minutes: pull the repo, render the configured entry points (kustomize, helm, Flux hops), record endpoints. **Scan** one endpoint every 5 minutes: resolve image digests, pull and catalogue images (crane, syft), ask the model, store the result. |
+
+The worker needs `git`, `kustomize` (v5), `helm`, `syft` and `crane` on its `PATH`; the
+Docker image pins all of them.
+
+## Searching
+
+Type into the search box:
+
+- `tomcat<9.0.90`, `nginx:1.25` (prefix: any 1.25.x), `pelican>=7.10`, `xrootd!=5.7.1`:
+  software with a version condition. Operators: `= != < <= > >= :`.
+- Anything else (`osdf`, `hub.opensciencegrid.org`, `gracc-prod`) matches addresses,
+  hosts, clusters, namespaces, images, summaries and software names.
+
+Terms are combined with AND. Endpoints that run the software but whose version is unknown
+are listed separately under "Running it, version unknown".
+
+## Configuration
+
+What gets inventoried is set by an entry-point file (`INVENTORY_CONFIG`), normally
+[`config/inventory.yaml`](config/inventory.yaml):
+
+- `entrypoints`: Flux roots (cluster, namespace, path). Flux Kustomizations and
+  HelmReleases inside them are followed automatically, including `kubeConfig` hops to
+  other clusters.
+- `kubeconfigs`: maps a Flux `kubeConfig` secret name to a cluster label.
+- `helmRepositories`: chart repositories defined outside tiger-osg-config (they live in
+  CHTC/tiger-cluster-config).
+
+Regenerate a starting point from a checkout with:
+
+```bash
+npm run seed-config -- ~/git/tiger-osg-config > config/inventory.yaml
+```
+
+Worker environment:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `INVENTORY_CONFIG` | (required) | Entry-point file |
+| `GIT_SSH_KEY_PATH` | | Deploy key for cloning the repo |
+| `REPO_PATH` | | Use an existing checkout instead of cloning (local development) |
+| `SYNC_INTERVAL` | `10m` | How often to check the repo |
+| `SCAN_INTERVAL` | `5m` | Time between endpoint scans |
+| `RESCAN_AFTER` | `7d` | Refresh scans older than this |
+| `NRP_API_BASE` | `https://ellm.nrp-nautilus.io/v1` | OpenAI-compatible NRP endpoint |
+| `NRP_API_KEY` | | NRP token; scanning is off without it |
+| `NRP_MODEL` | | Model name; scanning is off without it |
+| `DB_PATH` | `data/inventory.db` | SQLite file (web reads the same variable) |
+| `WORK_DIR` | `work` | Clone, chart cache, temporary image layouts |
+| `REGISTRY_AUTH` | | Docker config JSON for private registries |
+
+## Local development
+
+```bash
+brew install kustomize syft crane helm
+npm install
+npm test
+```
+
+Sync a local checkout without scanning:
+
+```bash
+REPO_PATH=~/git/tiger-osg-config INVENTORY_CONFIG=config/inventory.yaml npm run worker
+```
+
+Then, in another terminal:
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Add `NRP_API_KEY` and `NRP_MODEL` to the worker's environment to turn scanning on. Set
+`INTEGRATION=1` to also run the crane/syft integration test, which needs network access.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Deployment
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Example manifests for tiger are in [`deploy/`](deploy/). They run one pod (web +
+worker, `strategy: Recreate`) on a ReadWriteOnce volume, behind oauth2-proxy with CILogon.
+The access group, hostname and namespace are left as `CHANGE-ME`: the inventory lists
+software versions of internet-facing services, so it must never ship open to every
+CILogon account. [`deploy/sealed-secrets.README.md`](deploy/sealed-secrets.README.md)
+lists the secrets to create and the network egress the worker needs.

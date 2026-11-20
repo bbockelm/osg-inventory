@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: osg-inventory
+  labels:
+    app: osg-inventory
+spec:
+  replicas: 1
+  # The SQLite database lives on a ReadWriteOnce volume shared by both containers.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: osg-inventory
+  template:
+    metadata:
+      labels:
+        app: osg-inventory
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: web
+          image: hub.opensciencegrid.org/CHANGE-ME/osg-inventory:CHANGE-ME
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: DB_PATH
+              value: /data/inventory.db
+          readinessProbe:
+            httpGet:
+              path: /status
+              port: http
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+        - name: worker
+          image: hub.opensciencegrid.org/CHANGE-ME/osg-inventory:CHANGE-ME
+          command: ["node", "dist/worker/cli.mjs"]
+          env:
+            - name: INVENTORY_CONFIG
+              value: /config/inventory.yaml
+            - name: DB_PATH
+              value: /data/inventory.db
+            - name: WORK_DIR
+              value: /data/work
+            - name: GIT_SSH_KEY_PATH
+              value: /secrets/git/identity
+            - name: NRP_API_BASE
+              value: https://ellm.nrp-nautilus.io/v1
+            - name: NRP_MODEL
+              value: CHANGE-ME
+            - name: NRP_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: osg-inventory-nrp
+                  key: token
+            - name: SYNC_INTERVAL
+              value: 10m
+            - name: SCAN_INTERVAL
+              value: 5m
+            - name: RESCAN_AFTER
+              value: 7d
+            # Optional: docker config JSON for private registry projects.
+            # - name: REGISTRY_AUTH
+            #   value: /secrets/registry/config.json
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 4Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: git-key
+              mountPath: /secrets/git
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: osg-inventory-data
+        - name: config
+          configMap:
+            name: osg-inventory-config
+        - name: git-key
+          secret:
+            secretName: osg-inventory-deploy-key
+            defaultMode: 0400

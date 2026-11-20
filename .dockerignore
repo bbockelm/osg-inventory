@@ -1,0 +1,12 @@
+.git
+.next
+.superpowers
+.claude
+node_modules
+dist
+data
+work
+test
+docs
+deploy
+*.log

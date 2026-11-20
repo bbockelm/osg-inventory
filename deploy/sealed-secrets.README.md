@@ -1,0 +1,51 @@
+# Secrets for OSG Inventory
+
+Create these in the target namespace and seal them with the cluster's certificate
+(`tiger-cert.pem` in tiger-osg-config), as described in that repo's README. Replace
+`NAMESPACE` with the namespace you deploy into.
+
+## Deploy key for tiger-osg-config (read-only)
+
+Add the public half as a read-only deploy key on `opensciencegrid/tiger-osg-config`.
+
+```bash
+ssh-keygen -t ed25519 -N '' -C osg-inventory -f osg-inventory-deploy-key
+kubectl create secret generic osg-inventory-deploy-key --namespace NAMESPACE --dry-run=client \
+  --from-file=identity=osg-inventory-deploy-key -o json \
+  | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-deploy-key.sealed.yaml
+```
+
+## NRP LLM token
+
+Create a token at https://nrp.ai (LLM API access must be enabled for your namespace).
+
+```bash
+printf '%s' "$NRP_API_KEY" | kubectl create secret generic osg-inventory-nrp --namespace NAMESPACE \
+  --dry-run=client --from-file=token=/dev/stdin -o json \
+  | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-nrp.sealed.yaml
+```
+
+## oauth2-proxy (CILogon client)
+
+Register an OIDC client at https://cilogon.org/oauth2/register with the redirect URL
+`https://CHANGE-ME.osg-htc.org/oauth2/callback` and the scopes `openid email org.cilogon.userinfo`.
+
+```bash
+kubectl create secret generic osg-inventory-oauth2 --namespace NAMESPACE --dry-run=client \
+  --from-literal=client-id="$CLIENT_ID" \
+  --from-literal=client-secret="$CLIENT_SECRET" \
+  --from-literal=cookie-secret="$(openssl rand -base64 32 | head -c 32)" -o json \
+  | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-oauth2.sealed.yaml
+```
+
+## Network egress
+
+The worker container needs outbound access to:
+
+- `github.com:22` (git over SSH)
+- `ellm.nrp-nautilus.io:443` (NRP LLM API)
+- the container registries the inventoried images live in (hub.opensciencegrid.org,
+  docker.io, quay.io, ghcr.io, docker.elastic.co, registry.developers.crunchydata.com, ...)
+- Helm chart repositories referenced by HelmReleases (see `config/inventory.yaml`)
+
+Check the namespace's NetworkPolicies allow this.
