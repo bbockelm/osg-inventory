@@ -73,8 +73,12 @@ Worker environment:
 | `NRP_API_KEY` | | NRP token; scanning is off without it |
 | `NRP_MODEL` | | Model name; scanning is off without it |
 | `DB_PATH` | `data/inventory.db` | SQLite file (web reads the same variable) |
-| `WORK_DIR` | `work` | Clone, chart cache, temporary image layouts |
+| `WORK_DIR` | `work` | Clone, chart cache, CycloneDX SBOMs (`sboms/`) |
+| `TMP_DIR` | `$WORK_DIR/tmp` | Pulled image layouts (scratch space, emptied at startup) |
 | `REGISTRY_AUTH` | | Docker config JSON for private registries |
+| `DT_URL` | | Dependency-Track API server; with `DT_API_KEY`, the worker loads the inventory into it |
+| `DT_API_KEY` | | API key of a Dependency-Track team (see [the prototype's README](prototypes/dependency-track/README.md)) |
+| `DT_PUSH_INTERVAL` | `1h` | Time between pushes to Dependency-Track; only changed endpoints are sent |
 
 ## Local development
 

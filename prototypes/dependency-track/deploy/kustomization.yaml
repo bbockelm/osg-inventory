@@ -7,9 +7,10 @@
 #      never ship it open to every CILogon account.
 #   2. The hostname dependency-track.osgdev.chtc.io appears in certificate.yaml,
 #      oauth2-proxy-helmrelease.yaml (twice) and frontend.yaml (API_BASE_URL); change all four together.
-#   3. Create the two SealedSecrets in sealed-secrets.README.md and add them to resources below.
-#   4. After Flux applies it, claim the admin account and load the data from your laptop
-#      (see "Running it on tiger" in ../README.md).
+#   3. Create the SealedSecrets in sealed-secrets.README.md and add them to resources below (the
+#      push key only once the worker should load the inventory into DT).
+#   4. After Flux applies it, claim the admin account (configure.ts), then let the inventory's
+#      worker load the data (see "Running it on tiger" in ../README.md).
 resources:
   - postgres.yaml
   - postgres-init-sql.configmap.yaml
@@ -20,3 +21,4 @@ resources:
   - networkpolicy.yaml
   # - dependency-track-kek.sealed.yaml
   # - dependency-track-oauth2.sealed.yaml
+  # - dependency-track-push.sealed.yaml

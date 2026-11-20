@@ -137,4 +137,22 @@ describe("loadEnv", () => {
   test("requires INVENTORY_CONFIG", () => {
     expect(() => loadEnv({})).toThrow(/INVENTORY_CONFIG/);
   });
+
+  test("Dependency-Track push is off unless both DT_URL and DT_API_KEY are set; hourly by default", () => {
+    expect(loadEnv({ INVENTORY_CONFIG: "/c.yaml" }).dependencyTrack).toBeUndefined();
+    expect(loadEnv({ INVENTORY_CONFIG: "/c.yaml", DT_URL: "http://dt:8080" }).dependencyTrack).toBeUndefined();
+    expect(loadEnv({ INVENTORY_CONFIG: "/c.yaml", DT_URL: "http://dt:8080/", DT_API_KEY: "odt_x" }).dependencyTrack).toEqual({
+      url: "http://dt:8080",
+      apiKey: "odt_x",
+      intervalMs: 3_600_000,
+    });
+    expect(
+      loadEnv({ INVENTORY_CONFIG: "/c.yaml", DT_URL: "http://dt:8080", DT_API_KEY: "odt_x", DT_PUSH_INTERVAL: "15m" }).dependencyTrack
+        ?.intervalMs,
+    ).toBe(900_000);
+  });
+
+  test("CycloneDX SBOMs are kept under WORK_DIR", () => {
+    expect(loadEnv({ INVENTORY_CONFIG: "/c.yaml", WORK_DIR: "/data/work" }).sbomDir).toBe("/data/work/sboms");
+  });
 });

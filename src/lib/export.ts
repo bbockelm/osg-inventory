@@ -93,7 +93,8 @@ export function toCsv(inv: InventoryResult, ctx: ExportContext): string {
   return lines.join("\r\n") + "\r\n";
 }
 
-function jsonRow(ep: EndpointView, ctx: ExportContext) {
+/** One endpoint as the JSON export (and the Dependency-Track push) gives it. */
+export function jsonRow(ep: EndpointView, ctx: ExportContext) {
   return {
     key: ep.key,
     address: ep.address,

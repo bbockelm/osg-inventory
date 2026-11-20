@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import fs from "node:fs";
+import path from "node:path";
 import { run, toolEnv } from "../exec";
 
 export interface ImageConfig {
@@ -21,7 +23,36 @@ export interface ImageTools {
   digest(ref: string): Promise<string>;
   config(ref: string): Promise<ImageConfig>;
   pull(ref: string, dir: string): Promise<void>;
-  sbom(dir: string): Promise<{ syftVersion: string; packages: Package[] }>;
+  /** syft's package list; with `cyclonedxFile`, the same run also writes a compact CycloneDX SBOM there. */
+  sbom(dir: string, o?: { cyclonedxFile?: string }): Promise<{ syftVersion: string; packages: Package[] }>;
+}
+
+/** Where the CycloneDX SBOM of an image digest is kept (for Dependency-Track). */
+export function cyclonedxFile(dir: string, digest: string): string {
+  return path.join(dir, `${digest.replace(/^sha256:/, "")}.cdx.json`);
+}
+
+/**
+ * syft's CycloneDX output without its file entries: thousands per image, they bury the packages and
+ * make up most of the size. Dependencies that pointed at them go too, and so do the serial number and
+ * timestamp, which differ on every run: the same image gives the same file, so the push to
+ * Dependency-Track sees no change.
+ */
+export function compactCycloneDx(json: unknown): unknown {
+  const bom = { ...(json as any) };
+  delete bom.serialNumber;
+  if (bom.metadata && typeof bom.metadata === "object") {
+    bom.metadata = { ...bom.metadata };
+    delete bom.metadata.timestamp;
+  }
+  const files = new Set((bom.components ?? []).filter((c: any) => c.type === "file").map((c: any) => c["bom-ref"]));
+  bom.components = (bom.components ?? []).filter((c: any) => c.type !== "file");
+  if (Array.isArray(bom.dependencies)) {
+    bom.dependencies = bom.dependencies
+      .filter((d: any) => !files.has(d.ref))
+      .map((d: any) => (Array.isArray(d.dependsOn) ? { ...d, dependsOn: d.dependsOn.filter((r: string) => !files.has(r)) } : d));
+  }
+  return bom;
 }
 
 export function digestFromRef(ref: string): string | null {
@@ -73,12 +104,39 @@ export function craneImageTools(o: { dockerConfigDir?: string; platform?: string
     async pull(ref, dir) {
       await run(crane, ["pull", "--format=oci", "--platform", platform, "--", ref, dir], { env, timeoutMs: 30 * 60_000 });
     },
-    async sbom(dir) {
-      const { stdout } = await run(syft, ["scan", "-o", "syft-json", "-q", "--", `oci-dir:${dir}`], {
-        env: { ...env, SYFT_CHECK_FOR_APP_UPDATE: "false" },
-        timeoutMs: 30 * 60_000,
-      });
-      return compactSyft(JSON.parse(stdout));
+    async sbom(dir, o = {}) {
+      let cdx = o.cyclonedxFile;
+      if (cdx) {
+        try {
+          fs.mkdirSync(path.dirname(cdx), { recursive: true });
+        } catch (e) {
+          console.warn(JSON.stringify({ ts: new Date().toISOString(), event: "scan.cyclonedx_error", file: cdx, error: (e as Error).message }));
+          cdx = undefined;
+        }
+      }
+      const raw = cdx ? `${cdx}.syft.tmp` : undefined;
+      try {
+        const { stdout } = await run(
+          syft,
+          ["scan", "-o", "syft-json", ...(raw ? ["-o", `cyclonedx-json=${raw}`] : []), "-q", "--", `oci-dir:${dir}`],
+          { env: { ...env, SYFT_CHECK_FOR_APP_UPDATE: "false" }, timeoutMs: 30 * 60_000 },
+        );
+        if (cdx && raw) {
+          // Best effort: the scan needs only syft's package list, so a CycloneDX file that can't be
+          // written is reported and the scan goes on (the next scan of this image tries again).
+          try {
+            // Written whole, then renamed: a reader never sees half a file.
+            fs.writeFileSync(`${cdx}.tmp`, JSON.stringify(compactCycloneDx(JSON.parse(fs.readFileSync(raw, "utf8")))));
+            fs.renameSync(`${cdx}.tmp`, cdx);
+          } catch (e) {
+            console.warn(JSON.stringify({ ts: new Date().toISOString(), event: "scan.cyclonedx_error", file: cdx, error: (e as Error).message }));
+          }
+        }
+        return compactSyft(JSON.parse(stdout));
+      } finally {
+        if (raw) fs.rmSync(raw, { force: true });
+        if (cdx) fs.rmSync(`${cdx}.tmp`, { force: true });
+      }
     },
   };
 }

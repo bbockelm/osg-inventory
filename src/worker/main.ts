@@ -9,6 +9,7 @@ import type { WorkerEnv } from "@/lib/types";
 import { headCommit, syncRepo } from "./git";
 import { makeHelmRenderer } from "./render/helm";
 import { kustomizeBuild } from "./render/kustomize";
+import { dtApi, pushInventory } from "./dtrack/push";
 import { craneImageTools } from "./scan/image";
 import { RateLimitedError, nrpChatCreate } from "./scan/llm";
 import { refreshDigests, runScan } from "./scan/scan";
@@ -147,6 +148,8 @@ export function startWorker(env: WorkerEnv): { stop(): Promise<void> } {
           model: env.nrpModel,
           workDir: env.workDir,
           tmpDir: env.tmpDir,
+          // CycloneDX SBOMs are only for Dependency-Track: without it, scans don't write them.
+          sbomDir: env.dependencyTrack ? env.sbomDir : undefined,
           now: () => new Date(),
           rescanAfterMs: env.rescanAfterMs,
         });
@@ -165,10 +168,29 @@ export function startWorker(env: WorkerEnv): { stop(): Promise<void> } {
     (e) => log("scan.error", { error: errMsg(e) }),
   );
 
+  // Load the inventory into Dependency-Track when DT_URL and DT_API_KEY are set.
+  const dt = env.dependencyTrack;
+  const dtLoop = dt
+    ? loop(
+        async () => {
+          const started = Date.now();
+          const r = await pushInventory(db, { dt: dtApi(dt.url, dt.apiKey, fetch, ac.signal), sbomDir: env.sbomDir, signal: ac.signal, log });
+          if (!r) {
+            log("dt.skipped", { reason: "no finished sync yet" });
+            return 60_000;
+          }
+          log("dt.done", { url: dt.url, ...r, seconds: Math.round((Date.now() - started) / 1000) });
+        },
+        dt.intervalMs,
+        ac.signal,
+        (e) => log("dt.error", { url: dt.url, error: errMsg(e) }),
+      )
+    : Promise.resolve();
+
   return {
     async stop() {
       ac.abort();
-      await Promise.all([syncLoop, scanLoop]);
+      await Promise.all([syncLoop, scanLoop, dtLoop]);
       db.close();
     },
   };

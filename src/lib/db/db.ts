@@ -131,6 +131,19 @@ export function migrate(db: DB): void {
       db.pragma("user_version = 2");
     })();
   }
+  if (version < 3) {
+    db.transaction(() => {
+      // What the worker last wrote to Dependency-Track per endpoint project, so unchanged ones are skipped.
+      db.exec(`CREATE TABLE dt_projects (
+        name TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        uuid TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        pushed_at TEXT NOT NULL
+      )`);
+      db.pragma("user_version = 3");
+    })();
+  }
 }
 
 export function openDb(file: string, opts: { readonly?: boolean } = {}): DB {

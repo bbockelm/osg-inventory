@@ -34,6 +34,21 @@ kubectl create secret generic dependency-track-oauth2 --namespace NAMESPACE --dr
   | kubeseal -o yaml --cert tiger-cert.pem > dependency-track-oauth2.sealed.yaml
 ```
 
+## API key for the inventory's push
+
+The inventory's worker loads the inventory into Dependency-Track with the API key of a DT team
+(step 5 of "Running it on tiger" in [`../README.md`](../README.md) lists its permissions). Copy the
+key from the team's page in DT into a file of mode 600 outside any repository, then:
+
+```bash
+kubectl create secret generic dependency-track-push --namespace NAMESPACE --dry-run=client \
+  --from-file=api-key=PATH-TO-KEY-FILE -o json \
+  | kubeseal -o yaml --cert tiger-cert.pem > dependency-track-push.sealed.yaml
+```
+
+The worker reads it as `DT_API_KEY` (see the commented env in the inventory's
+[`deploy/deployment.yaml`](../../../deploy/deployment.yaml)).
+
 ## Network egress
 
 osgdev denies all pod traffic unless a policy allows it; [`networkpolicy.yaml`](networkpolicy.yaml)

@@ -84,6 +84,19 @@ spec:
               value: 5m
             - name: RESCAN_AFTER
               value: 7d
+            # Optional: load the inventory into Dependency-Track (prototypes/dependency-track/deploy/).
+            # Both must be set; the API key belongs to a DT team with VIEW_PORTFOLIO,
+            # PORTFOLIO_MANAGEMENT_CREATE/READ/UPDATE and BOM_UPLOAD (see that directory's
+            # sealed-secrets.README.md). Its network policy lets this pod reach the API server.
+            # - name: DT_URL
+            #   value: http://dependency-track-apiserver:8080
+            # - name: DT_API_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: dependency-track-push
+            #       key: api-key
+            # - name: DT_PUSH_INTERVAL
+            #   value: 1h
             # Optional: docker config JSON for private registry projects.
             # - name: REGISTRY_AUTH
             #   value: /secrets/registry/config.json

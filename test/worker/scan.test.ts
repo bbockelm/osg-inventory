@@ -98,13 +98,19 @@ beforeEach(async () => {
     pull: vi.fn(async (_ref: string, dir: string) => {
       fs.cpSync(layoutDir, dir, { recursive: true });
     }),
-    sbom: vi.fn(async () => ({
-      syftVersion: "1.0",
-      packages: [
-        { name: "nginx", version: "1.27.3-r1", type: "apk", locations: [] },
-        { name: "oauth2-proxy", version: "v7.6.0", type: "go-module", locations: [] },
-      ],
-    })),
+    sbom: vi.fn(async (_dir: string, o?: { cyclonedxFile?: string }) => {
+      if (o?.cyclonedxFile) {
+        fs.mkdirSync(path.dirname(o.cyclonedxFile), { recursive: true });
+        fs.writeFileSync(o.cyclonedxFile, "{}");
+      }
+      return {
+        syftVersion: "1.0",
+        packages: [
+          { name: "nginx", version: "1.27.3-r1", type: "apk", locations: [] },
+          { name: "oauth2-proxy", version: "v7.6.0", type: "go-module", locations: [] },
+        ],
+      };
+    }),
   } as never;
 });
 
@@ -218,6 +224,30 @@ describe("runScan", () => {
     expect(images.digest).toHaveBeenCalledTimes(2); // two images, resolved once each
     await runScan(db, a, deps(create, "2026-11-19T02:00:00Z"));
     expect(images.digest).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("CycloneDX SBOMs for Dependency-Track", () => {
+  const ok = () => vi.fn(async () => submitReply(RESULT)) as unknown as ChatCreate;
+
+  test("with sbomDir, the scan's syft run also writes one CycloneDX file per image digest", async () => {
+    const sbomDir = path.join(workDir, "sboms");
+    expect(await runScan(db, insert("a"), { ...deps(ok()), sbomDir })).toBe("ok");
+    expect(images.sbom.mock.calls.map((c) => c[1])).toEqual([
+      { cyclonedxFile: path.join(sbomDir, "aaa.cdx.json") },
+      { cyclonedxFile: path.join(sbomDir, "ppp.cdx.json") },
+    ]);
+    expect(fs.readdirSync(sbomDir).sort()).toEqual(["aaa.cdx.json", "ppp.cdx.json"]);
+  });
+
+  test("an image whose SBOM predates CycloneDX files is catalogued again, once", async () => {
+    const sbomDir = path.join(workDir, "sboms");
+    await runScan(db, insert("a"), deps(ok())); // SBOMs in the database only
+    expect(images.sbom).toHaveBeenCalledTimes(2);
+    await runScan(db, insert("b"), { ...deps(ok()), sbomDir }); // fresh in the database, but no file yet
+    expect(images.sbom).toHaveBeenCalledTimes(4);
+    await runScan(db, insert("c"), { ...deps(ok()), sbomDir }); // both exist: reused
+    expect(images.sbom).toHaveBeenCalledTimes(4);
   });
 });
 

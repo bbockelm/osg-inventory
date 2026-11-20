@@ -99,6 +99,9 @@ export function loadEnv(env: Record<string, string | undefined>): WorkerEnv {
   const inventoryConfig = env.INVENTORY_CONFIG;
   if (!inventoryConfig) throw new ConfigError("INVENTORY_CONFIG is required");
   const opt = (k: string) => (env[k] && env[k]!.trim() !== "" ? env[k] : undefined);
+  const workDir = opt("WORK_DIR") ?? "work";
+  const dtUrl = opt("DT_URL");
+  const dtApiKey = opt("DT_API_KEY");
   return {
     inventoryConfig,
     gitSshKeyPath: opt("GIT_SSH_KEY_PATH"),
@@ -110,8 +113,13 @@ export function loadEnv(env: Record<string, string | undefined>): WorkerEnv {
     nrpApiKey: opt("NRP_API_KEY"),
     nrpModel: opt("NRP_MODEL"),
     dbPath: opt("DB_PATH") ?? "data/inventory.db",
-    workDir: opt("WORK_DIR") ?? "work",
-    tmpDir: opt("TMP_DIR") ?? `${opt("WORK_DIR") ?? "work"}/tmp`,
+    workDir,
+    tmpDir: opt("TMP_DIR") ?? `${workDir}/tmp`,
+    sbomDir: `${workDir}/sboms`,
     registryAuth: opt("REGISTRY_AUTH"),
+    dependencyTrack:
+      dtUrl && dtApiKey
+        ? { url: dtUrl.replace(/\/+$/, ""), apiKey: dtApiKey.trim(), intervalMs: parseDuration(opt("DT_PUSH_INTERVAL") ?? "1h") }
+        : undefined,
   };
 }

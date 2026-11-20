@@ -171,5 +171,9 @@ export interface WorkerEnv {
   workDir: string;
   /** Scratch space for pulled image layouts; an emptyDir in Kubernetes, never the database volume. */
   tmpDir: string;
+  /** CycloneDX SBOMs the scans write, one per image digest, for Dependency-Track. */
+  sbomDir: string;
   registryAuth?: string;
+  /** Set when DT_URL and DT_API_KEY are: the worker loads the inventory into Dependency-Track. */
+  dependencyTrack?: { url: string; apiKey: string; intervalMs: number };
 }

@@ -86,7 +86,7 @@ describe("schema", () => {
   test("migrate is idempotent", () => {
     migrate(db);
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(2);
+    expect(db.pragma("user_version", { simple: true })).toBe(3);
   });
 });
 

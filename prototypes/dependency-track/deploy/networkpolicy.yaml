@@ -16,7 +16,8 @@
 # Pod labels of oauth2-proxy chart 4.1.0 (checked with `helm template`): app=oauth2-proxy and
 # release=<HelmRelease name>.
 ---
-# API server. In: only its own login proxy (not Traefik directly, not the inventory's proxy).
+# API server. In: its own login proxy (not Traefik directly, not the inventory's proxy), and the
+# inventory's worker, which loads the inventory into it (DT_URL; see the last policy below).
 # Out: its database, and HTTPS to public addresses for the vulnerability feeds (NVD, OSV, EPSS,
 # CISA/ENISA) and for alerts (Slack, Teams, ...). Pod, service and other private ranges stay closed.
 apiVersion: networking.k8s.io/v1
@@ -35,6 +36,13 @@ spec:
             matchLabels:
               app: oauth2-proxy
               release: dependency-track-proxy
+      ports:
+        - port: 8080
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              app: osg-inventory
       ports:
         - port: 8080
           protocol: TCP
@@ -163,3 +171,24 @@ spec:
         services:
           name: kubernetes
           namespace: default
+---
+# The inventory's worker -> the API server, for its push (DT_URL=http://dependency-track-apiserver:8080).
+# Added to the inventory's own egress policy (policies add up), so it lives here, with Dependency-Track.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: osg-inventory-to-dependency-track
+spec:
+  podSelector:
+    matchLabels:
+      app: osg-inventory
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: dependency-track
+              component: apiserver
+      ports:
+        - port: 8080
+          protocol: TCP

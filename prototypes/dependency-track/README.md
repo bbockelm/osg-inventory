@@ -38,7 +38,7 @@ npx tsx prototypes/dependency-track/push.ts --max-images 10
 | AI summary | project description (clipped to DT's 255 characters) and an `osg/summary` property |
 | hosts, ports, image, source, scan details | project properties in group `osg` |
 | image contents | syft CycloneDX SBOM of the image pinned to its digest, file entries removed |
-| the products an endpoint runs | one component per product in group `osg-inventory`, with the version that matters, a CPE and package ID from [products.json](products.json), and `osg:source` saying where the version came from: the AI scan, a server package syft found (`xrootd-server`, the nginx package, the traefik binary), or the image tag |
+| the products an endpoint runs | one component per product in group `osg-inventory`, with the version that matters, a CPE and package ID from [products.json](../../src/worker/dtrack/products.json), and `osg:source` saying where the version came from: the AI scan, a server package syft found (`xrootd-server`, the nginx package, the traefik binary), or the image tag |
 
 ### Image history
 
@@ -147,7 +147,7 @@ Where a product's version comes from, best first:
 
 Still missing: endpoints whose version none of these can tell, such as `ospool-grafana:25-release`.
 They have no product row, and DT has no way to show "not checked"; the inventory app does. Adding a
-product to products.json (CPE checked against NVD) is how coverage grows.
+product to [products.json](../../src/worker/dtrack/products.json) (CPE checked against NVD) is how coverage grows.
 
 Fixed along the way: which images get an SBOM is chosen per run, and the chosen set moves as scans
 finish. A cached SBOM is now always used, so an endpoint never loses its packages on a later run.
@@ -212,8 +212,8 @@ them: DT's Trivy analyzer (`scanOs`) backed by a Trivy server.
   release or more behind).
 - **VEX from the people who know**: the team that builds an image records "not affected" for a bundled
   library once, as a vulnerability policy or VEX, instead of every endpoint being triaged.
-- **Access and automation**: OIDC login (CILogon) with teams per namespace; a service account API key
-  for `push.ts` instead of the admin password.
+- **Access**: OIDC login (CILogon) with teams per namespace. (Automation is done: the worker pushes
+  with a team's API key, see "Running it on tiger".)
 
 ## Worklist alerts
 
@@ -329,20 +329,28 @@ Steps:
 2. Create the two SealedSecrets (`deploy/sealed-secrets.README.md`) and add them to the kustomization.
 3. Copy `deploy/` to `manifests/development/dependency-track/` in tiger-osg-config, list it in
    `manifests/development/kustomization.yaml`, and open a PR.
-4. Once Flux has applied it, **claim the admin account before anyone else can**, set it up, and load
-   the data from your laptop (your cached SBOMs are reused):
+4. Once Flux has applied it, **claim the admin account before anyone else can** and set it up:
 
    ```bash
    kubectl -n osgdev port-forward svc/dependency-track-apiserver 18080:8080
    npx tsx prototypes/dependency-track/configure.ts --dt http://localhost:18080 --ui-url https://dependency-track.osgdev.chtc.io
-   npx tsx prototypes/dependency-track/push.ts --dt http://localhost:18080
    ```
 
    The admin password lands in `prototypes/dependency-track/.dt-admin-password-localhost-18080`
    (git-ignored, mode 600). Add `--webhook` (and
    `--publisher`) to `configure.ts` once there is a real channel for the alerts; the local
    `alert-sink` is not deployed.
-5. Give the others access inside DT: either one shared account with only the view permissions
+5. Let the inventory's worker load the data. In DT, create a team for it (**Administration → Access
+   Management → Teams**) with the permissions VIEW_PORTFOLIO, PORTFOLIO_MANAGEMENT_CREATE,
+   PORTFOLIO_MANAGEMENT_READ, PORTFOLIO_MANAGEMENT_UPDATE and BOM_UPLOAD (add
+   SYSTEM_CONFIGURATION_READ and SYSTEM_CONFIGURATION_UPDATE to have new clusters added to the
+   digest), and give it an API key. Seal the key as `dependency-track-push`
+   (`deploy/sealed-secrets.README.md`), then set `DT_URL` and `DT_API_KEY` on the inventory's worker
+   (commented out in `../../deploy/deployment.yaml`). This directory's network policy already lets
+   the worker reach the API server. The worker pushes at startup and then hourly
+   (`DT_PUSH_INTERVAL`), sending only endpoints whose project or BOM changed; its log shows `dt.done`
+   with the counts after each run.
+6. Give the others access inside DT: either one shared account with only the view permissions
    (**Administration → Access Management → Teams**), or per-person accounts through CILogon (the
    commented `DT_OIDC_*` and `OIDC_*` settings in `apiserver.yaml` and `frontend.yaml`; untested).
    DT's UI runs that login in the browser, so it needs a second CILogon client registered as a
@@ -351,5 +359,7 @@ Steps:
 
 Differences from the local instance: there is no OpenSearch demo policy, so the digest is
 worklist-only; the vulnerability feeds take a while to mirror on first start (NVD the longest), so
-findings fill in over the first hours. Keeping the data current means re-running `push.ts`; a CronJob
-using the inventory's image (which already has syft and crane) is the next step if the trial sticks.
+findings fill in over the first hours. SBOMs come from the worker's scans: an endpoint's BOM gets its
+image's packages once that image has been scanned (until then it is tagged `sbom:none` and holds
+the endpoint's service and products only), so coverage grows as the scans work through the queue.
+`push.ts` stays for loading a local instance from a laptop.

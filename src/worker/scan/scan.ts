@@ -14,7 +14,7 @@ import {
 } from "@/lib/db/scans";
 import type { ContainerInfo, EndpointRow } from "@/lib/types";
 import { buildEvidence, evidenceText, type ImageFacts } from "./evidence";
-import type { ImageConfig, ImageTools, Package } from "./image";
+import { cyclonedxFile, type ImageConfig, type ImageTools, type Package } from "./image";
 import { RateLimitedError, runScanConversation, type ChatCreate } from "./llm";
 import { OciImageFs } from "./ociFs";
 import { applyHallucinationCheck, validateScanOutput } from "./validate";
@@ -26,6 +26,8 @@ export interface ScanDeps {
   workDir: string;
   /** Where image layouts are pulled; defaults to WORK_DIR/tmp. */
   tmpDir?: string;
+  /** When set, each image's syft run also writes a CycloneDX SBOM here (for Dependency-Track). */
+  sbomDir?: string;
   now(): Date;
   rescanAfterMs: number;
 }
@@ -85,9 +87,10 @@ export async function runScan(db: DB, ep: EndpointRow, deps: ScanDeps): Promise<
       }
       digestOf.set(ref, digest);
       let sbom = getSbom(db, digest);
-      if (!sbom || now.getTime() - Date.parse(sbom.generatedAt) >= deps.rescanAfterMs) {
+      const cdx = deps.sbomDir ? cyclonedxFile(deps.sbomDir, digest) : undefined;
+      if (!sbom || now.getTime() - Date.parse(sbom.generatedAt) >= deps.rescanAfterMs || (cdx && !fs.existsSync(cdx))) {
         const dir = await pullTo(ref);
-        const s = await deps.images.sbom(path.join(dir, "oci"));
+        const s = await deps.images.sbom(path.join(dir, "oci"), cdx ? { cyclonedxFile: cdx } : undefined);
         const config = await deps.images.config(pinRef(ref, digest));
         putSbom(db, digest, { syftVersion: s.syftVersion, imageConfig: config, packages: s.packages }, now.toISOString());
         sbom = { generatedAt: now.toISOString(), syftVersion: s.syftVersion, imageConfig: config, packages: s.packages };
