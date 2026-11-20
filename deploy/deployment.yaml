@@ -26,8 +26,10 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
+        # Public image published by .github/workflows/container.yml: a tag vX.Y.Z becomes :X.Y.Z
+        # (no pull secret needed). Keep web and worker on the same tag.
         - name: web
-          image: hub.opensciencegrid.org/CHANGE-ME/osg-inventory:CHANGE-ME
+          image: ghcr.io/djw8605/osg-inventory:0.1.0
           ports:
             - name: http
               containerPort: 3000
@@ -50,8 +52,8 @@ spec:
             - name: data
               mountPath: /data
         - name: worker
-          image: hub.opensciencegrid.org/CHANGE-ME/osg-inventory:CHANGE-ME
-          command: ["node", "dist/worker/cli.mjs"]
+          image: ghcr.io/djw8605/osg-inventory:0.1.0
+          command: ["node", "dist/worker/cli.cjs"]
           securityContext: *hardened
           env:
             - name: INVENTORY_CONFIG

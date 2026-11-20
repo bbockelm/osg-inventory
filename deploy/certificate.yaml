@@ -1,0 +1,14 @@
+# TLS certificate for the hostname the oauth2-proxy ingress serves (secretName osg-inventory-cert),
+# as other tiger apps get theirs (e.g. manifests/development/analytics). Use the same hostname as in
+# oauth2-proxy-helmrelease.yaml; in the osgdev namespace that would be e.g. osg-inventory.osgdev.chtc.io.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: osg-inventory-cert
+spec:
+  dnsNames:
+    - CHANGE-ME.osg-htc.org
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  secretName: osg-inventory-cert

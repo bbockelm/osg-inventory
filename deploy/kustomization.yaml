@@ -1,13 +1,17 @@
 # Example manifests for running OSG Inventory on tiger.
-# Copy into tiger-osg-config (e.g. manifests/production/osg-inventory/) in a separate PR,
-# then replace every CHANGE-ME and create the SealedSecrets described in sealed-secrets.README.md.
+# Copy into tiger-osg-config (manifests/development/osg-inventory/ for the osgdev namespace, or
+# manifests/production/osg-inventory/) in a separate PR, then replace every CHANGE-ME and create
+# the SealedSecrets described in sealed-secrets.README.md.
 resources:
   - pvc.yaml
   - deployment.yaml
   - service.yaml
+  - certificate.yaml
   - oauth2-proxy-helmrelease.yaml
   - networkpolicy.yaml
 
+# When copying into tiger-osg-config, copy config/inventory.yaml next to this file and change the
+# path below to inventory.yaml (here, `kustomize build` needs --load-restrictor LoadRestrictionsNone).
 configMapGenerator:
   - name: osg-inventory-config
     files:

@@ -40,12 +40,14 @@ kubectl create secret generic osg-inventory-oauth2 --namespace NAMESPACE --dry-r
 
 ## Network egress
 
-The worker container needs outbound access to:
+osgdev denies all pod traffic unless a policy allows it, so [`networkpolicy.yaml`](networkpolicy.yaml)
+opens what the worker needs: SSH (22) and HTTPS (443) to public IPv4 addresses, plus DNS. That covers:
 
 - `github.com:22` (git over SSH)
 - `ellm.nrp-nautilus.io:443` (NRP LLM API)
 - the container registries the inventoried images live in (hub.opensciencegrid.org,
   docker.io, quay.io, ghcr.io, docker.elastic.co, registry.developers.crunchydata.com, ...)
-- Helm chart repositories referenced by HelmReleases (see `config/inventory.yaml`)
+- Helm chart repositories referenced by HelmReleases (see `config/inventory.yaml`; all HTTPS or OCI)
 
-Check the namespace's NetworkPolicies allow this.
+Policies cannot name hosts, so a new destination on another port (a registry on :5000, a chart
+repository over plain HTTP) needs that port added to the `osg-inventory-egress` policy.

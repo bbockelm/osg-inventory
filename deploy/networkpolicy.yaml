@@ -1,4 +1,14 @@
-# Only oauth2-proxy may reach the inventory: other pods in the cluster must not be able to read
+# Network policies for the inventory pod (web + worker).
+#
+# osgdev denies all pod traffic in both directions unless a policy allows it (`default-deny` in
+# CHTC/tiger-cluster-config, tenants/osg/development/network.yaml), so every connection is allowed
+# at both ends here. Already allowed elsewhere, nothing to add:
+# - Traefik -> oauth2-proxy, and oauth2-proxy -> anywhere (CILogon, this pod): `oauth2-connectivity`
+#   in tiger-osg-config's base/traefik/networkpolicy.yaml, for every pod labelled app=oauth2-proxy.
+# The DNS rule below repeats the namespace's own `allow-dns-access`, so the pod keeps working if
+# that namespace-wide policy ever changes.
+---
+# In: only oauth2-proxy may reach the inventory. Other pods in the cluster must not be able to read
 # software versions of internet-facing services without logging in.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -13,8 +23,46 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              # Label set by the oauth2-proxy chart on its pods; check it after the HelmRelease renders.
-              app.kubernetes.io/name: oauth2-proxy
+              # Pod labels of oauth2-proxy chart 4.1.0 (checked with `helm template`): app=oauth2-proxy and
+              # release=<HelmRelease name>. Change them if the chart version changes.
+              app: oauth2-proxy
+              release: osg-inventory-proxy
       ports:
         - port: 3000
           protocol: TCP
+---
+# Out: the worker clones tiger-osg-config over SSH (github.com:22) and uses HTTPS for the NRP LLM API,
+# container registries and chart repositories (all HTTPS or OCI on 443; see sealed-secrets.README.md).
+# Policies cannot name hosts, so both ports are open to public addresses only: pod, service and
+# other private ranges stay closed, so the pod cannot reach anything else in the cluster.
+# CHTC's public range is not excluded: hub.opensciencegrid.org and other CHTC services live there.
+# IPv4 only, like base/topology-v2: tiger hands out public IPv6 addresses (MetalLB), so an IPv6
+# "public" rule could reach in-cluster addresses. GitHub has no IPv6; the other clients fall back to IPv4.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: osg-inventory-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: osg-inventory
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
+      ports:
+        - protocol: TCP
+          port: 22
+        - protocol: TCP
+          port: 443
