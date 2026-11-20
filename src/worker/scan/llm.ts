@@ -117,15 +117,18 @@ const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
 ];
 
 const MAX_ROUNDS = 12;
+/** Total characters of tool output returned to the model in one conversation. */
+export const MAX_TOOL_OUTPUT_CHARS = 40_000;
+const MIN_RETRY_AFTER_MS = 30_000;
 const FORCE_SUBMIT = { type: "function" as const, function: { name: "submit_result" } };
 
 function retryAfterMs(err: APIError): number {
   const h = err.headers?.get?.("retry-after");
   if (h) {
     const secs = Number(h);
-    if (!Number.isNaN(secs)) return Math.max(0, secs * 1000);
+    if (!Number.isNaN(secs)) return Math.max(MIN_RETRY_AFTER_MS, secs * 1000);
     const at = Date.parse(h);
-    if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+    if (!Number.isNaN(at)) return Math.max(MIN_RETRY_AFTER_MS, at - Date.now());
   }
   return 60_000;
 }
@@ -175,13 +178,15 @@ async function execTool(tools: ScanTools, name: string, rawArgs: string): Promis
   }
 }
 
-export async function runScanConversation(a: {
+export async function runScanConversation<T = unknown>(a: {
   create: ChatCreate;
   model: string;
   evidence: Evidence;
   tools: ScanTools;
   maxToolCalls?: number;
-}): Promise<{ raw: unknown; toolOutputs: string[] }> {
+  /** Validates the submitted result; a ScanValidationError is fed back to the model once. */
+  validate?: (raw: unknown) => T;
+}): Promise<{ raw: unknown; toolOutputs: string[]; output?: T }> {
   const maxToolCalls = a.maxToolCalls ?? 8;
   const containers = a.evidence.workloads.flatMap(
     (w) => ((w.containers as { name?: string }[]) ?? []).map((c) => c.name).filter(Boolean) as string[],
@@ -197,7 +202,19 @@ export async function runScanConversation(a: {
   ];
   const toolOutputs: string[] = [];
   let used = 0;
+  let outputChars = 0;
   let forced = false;
+  let repairsLeft = 1;
+
+  const accept = (raw: unknown, callId: string | undefined): { raw: unknown; toolOutputs: string[]; output?: T } | string => {
+    if (!a.validate) return { raw, toolOutputs };
+    try {
+      return { raw, toolOutputs, output: a.validate(raw) };
+    } catch (e) {
+      if (!(e instanceof ScanValidationError) || repairsLeft <= 0 || !callId) throw e;
+      return `error: ${e.message}. Fix the result and call submit_result again.`;
+    }
+  };
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const resp = await callModel(a.create, {
@@ -215,16 +232,35 @@ export async function runScanConversation(a: {
     );
     const submitCall = calls.find((c) => c.function.name === "submit_result");
     if (submitCall) {
+      let parsed: unknown;
+      let feedback: string;
       try {
-        return { raw: JSON.parse(submitCall.function.arguments), toolOutputs };
-      } catch {
-        throw new ScanValidationError("submit_result arguments are not valid JSON");
+        parsed = JSON.parse(submitCall.function.arguments);
+        const accepted = accept(parsed, submitCall.id);
+        if (typeof accepted !== "string") return accepted;
+        feedback = accepted;
+      } catch (e) {
+        if (e instanceof SyntaxError) {
+          if (repairsLeft <= 0) throw new ScanValidationError("submit_result arguments are not valid JSON");
+          feedback = "error: submit_result arguments are not valid JSON. Call submit_result again with valid JSON.";
+        } else {
+          throw e;
+        }
       }
+      repairsLeft--;
+      for (const c of calls) {
+        messages.push({ role: "tool", tool_call_id: c.id, content: c === submitCall ? feedback : "error: not executed" });
+      }
+      forced = true;
+      continue;
     }
 
     if (calls.length === 0) {
       const parsed = tryJson(msg.content);
-      if (parsed && typeof parsed === "object" && "summary" in (parsed as object)) return { raw: parsed, toolOutputs };
+      if (parsed && typeof parsed === "object" && "summary" in (parsed as object)) {
+        const accepted = accept(parsed, undefined);
+        if (typeof accepted !== "string") return accepted;
+      }
       if (forced) break;
       messages.push({ role: "user", content: "Call submit_result with your answer now." });
       forced = true;
@@ -238,6 +274,10 @@ export async function runScanConversation(a: {
       } else {
         used++;
         out = await execTool(a.tools, c.function.name, c.function.arguments);
+        const left = MAX_TOOL_OUTPUT_CHARS - outputChars;
+        if (left <= 0) out = "error: tool output budget exhausted; call submit_result now";
+        else if (out.length > left) out = out.slice(0, left) + "…[truncated: tool output budget reached]";
+        outputChars += Math.min(out.length, Math.max(left, 0));
         toolOutputs.push(out);
       }
       messages.push({ role: "tool", tool_call_id: c.id, content: out });

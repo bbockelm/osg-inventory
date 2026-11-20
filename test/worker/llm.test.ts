@@ -1,7 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
 import { APIError } from "openai";
 import type { Evidence } from "@/worker/scan/evidence";
-import { RateLimitedError, SYSTEM_PROMPT, runScanConversation, type ChatCreate, type ScanTools } from "@/worker/scan/llm";
+import {
+  MAX_TOOL_OUTPUT_CHARS,
+  RateLimitedError,
+  SYSTEM_PROMPT,
+  runScanConversation,
+  type ChatCreate,
+  type ScanTools,
+} from "@/worker/scan/llm";
 import { ScanValidationError } from "@/worker/scan/validate";
 
 const EV: Evidence = {
@@ -110,9 +117,46 @@ describe("runScanConversation", () => {
     expect((await runScanConversation({ create, model: "m", evidence: EV, tools: tools() })).raw).toEqual(OUT);
   });
 
-  test("malformed submit arguments → ScanValidationError", async () => {
-    const create = script([reply([{ name: "submit_result", args: "{not json" }])]);
+  test("malformed submit arguments twice → ScanValidationError", async () => {
+    const bad = () => reply([{ name: "submit_result", args: "{not json" }]);
+    const create = script([bad(), bad()]);
     await expect(runScanConversation({ create, model: "m", evidence: EV, tools: tools() })).rejects.toThrow(ScanValidationError);
+  });
+
+  test("malformed submit arguments once are fed back and the retry is accepted", async () => {
+    const create = script([reply([{ name: "submit_result", args: "{not json" }]), submit(OUT)]);
+    const r = await runScanConversation({ create, model: "m", evidence: EV, tools: tools() });
+    expect(r.raw).toEqual(OUT);
+    const second = (create as unknown as ReturnType<typeof vi.fn>).mock.calls[1][0];
+    const fed = second.messages.filter((m: { role: string }) => m.role === "tool").at(-1);
+    expect(fed.content).toMatch(/not valid JSON/);
+    expect(second.tool_choice).toEqual({ type: "function", function: { name: "submit_result" } });
+  });
+
+  test("a validation error is fed back once; the corrected result is returned validated", async () => {
+    const create = script([submit({ components: [] }), submit(OUT)]);
+    const validate = vi.fn((raw: unknown) => {
+      if (!(raw as { summary?: string }).summary) throw new ScanValidationError("result.summary is missing");
+      return { ok: raw };
+    });
+    const r = await runScanConversation({ create, model: "m", evidence: EV, tools: tools(), validate });
+    expect(r.output).toEqual({ ok: OUT });
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  test("tool output is capped per conversation", async () => {
+    const t = tools();
+    t.readFile.mockResolvedValue("x".repeat(30_000));
+    const create = script([
+      call("read_file", { container: "app", path: "/a" }),
+      call("read_file", { container: "app", path: "/b" }),
+      call("read_file", { container: "app", path: "/c" }),
+      submit(OUT),
+    ]);
+    const r = await runScanConversation({ create, model: "m", evidence: EV, tools: t });
+    const total = r.toolOutputs.reduce((n, o) => n + o.length, 0);
+    expect(total).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS + 150); // two short budget notices
+    expect(r.toolOutputs[2]).toMatch(/tool output budget exhausted/);
   });
 
   test("429 → RateLimitedError with Retry-After", async () => {
@@ -120,6 +164,13 @@ describe("runScanConversation", () => {
     const p = runScanConversation({ create: create as unknown as ChatCreate, model: "m", evidence: EV, tools: tools() });
     await expect(p).rejects.toBeInstanceOf(RateLimitedError);
     await expect(p).rejects.toMatchObject({ retryAfterMs: 30_000 });
+  });
+
+  test("Retry-After below 30s is floored at 30s", async () => {
+    const create = vi.fn().mockRejectedValue(APIError.generate(429, {}, "rate limited", new Headers({ "retry-after": "0" })));
+    await expect(
+      runScanConversation({ create: create as unknown as ChatCreate, model: "m", evidence: EV, tools: tools() }),
+    ).rejects.toMatchObject({ retryAfterMs: 30_000 });
   });
 
   test("429 without Retry-After defaults to 60s", async () => {

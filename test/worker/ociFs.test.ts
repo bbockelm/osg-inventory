@@ -21,6 +21,17 @@ describe("OciImageFs", () => {
     expect(await fs.readFile("/etc/a", 1)).toBe("t…[truncated]");
   });
 
+  test("binary files return a summary with version-like strings instead of raw bytes", async () => {
+    const bin = "\u0000\u0001ELF\u0000\u0000garbage\u0000pelican version v7.10.2 build abc\u0000\u0002zz\u0000go1.23.4\u0000";
+    const dir = await makeOciLayout([{ "/usr/bin/pelican": bin }]);
+    const fs = await OciImageFs.open(dir);
+    const out = (await fs.readFile("/usr/bin/pelican"))!;
+    expect(out).toMatch(/^\(binary file, \d+ bytes/);
+    expect(out).toContain("pelican version v7.10.2 build abc");
+    expect(out).toContain("go1.23.4");
+    expect(out).not.toContain("\u0000");
+  });
+
   test("uncompressed layers work and listDir caps at 200", async () => {
     const many: Record<string, string> = {};
     for (let i = 0; i < 250; i++) many[`/many/f${String(i).padStart(3, "0")}`] = "x";

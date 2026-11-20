@@ -141,6 +141,21 @@ describe("runScan", () => {
     });
   });
 
+  test("images are pulled and inspected by the resolved digest, not the moving tag", async () => {
+    const a = insert("a");
+    const create = vi.fn(async () => submitReply(RESULT)) as unknown as ChatCreate;
+    await runScan(db, a, deps(create));
+    expect(images.pull).toHaveBeenCalledWith("nginx:1.27@sha256:aaa", expect.any(String));
+    expect(images.config).toHaveBeenCalledWith("quay.io/oauth2-proxy/oauth2-proxy:v7.6.0@sha256:ppp");
+  });
+
+  test("an invalid first result is corrected in the same conversation", async () => {
+    const a = insert("a");
+    const replies = [submitReply({ components: [] }), submitReply(RESULT)];
+    const create = vi.fn(async () => replies.shift()) as unknown as ChatCreate;
+    expect(await runScan(db, a, deps(create))).toBe("ok");
+  });
+
   test("file tools read from the pulled image; temp dirs are removed afterwards", async () => {
     const a = insert("a");
     const replies = [readReply("web", "/etc/nginx/nginx.conf"), submitReply(RESULT)];

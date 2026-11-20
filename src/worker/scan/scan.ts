@@ -30,6 +30,13 @@ export interface ScanDeps {
 
 const DIGEST_TTL_MS = 3_600_000;
 const SEARCH_CAP = 50;
+const READ_FILE_CAP = 16_384;
+
+/** The image reference pinned to a resolved digest, so pull/config read exactly what was recorded. */
+export function pinRef(ref: string, digest: string): string {
+  const at = ref.indexOf("@");
+  return `${at >= 0 ? ref.slice(0, at) : ref}@${digest}`;
+}
 
 function scannableContainers(ep: EndpointRow): ContainerInfo[] {
   return ep.backend.workloads.flatMap((w) => w.containers).filter((c) => c.image);
@@ -42,12 +49,14 @@ export async function runScan(db: DB, ep: EndpointRow, deps: ScanDeps): Promise<
   const pulled = new Map<string, string>();
   const opened = new Map<string, OciImageFs>();
 
+  const digestOf = new Map<string, string>();
   const pullTo = async (ref: string): Promise<string> => {
     const existing = pulled.get(ref);
     if (existing) return existing;
     const dir = fs.mkdtempSync(path.join(tmpRoot, "img-"));
     pulled.set(ref, dir);
-    await deps.images.pull(ref, path.join(dir, "oci"));
+    const digest = digestOf.get(ref);
+    await deps.images.pull(digest ? pinRef(ref, digest) : ref, path.join(dir, "oci"));
     return dir;
   };
   const openFs = async (ref: string): Promise<OciImageFs> => {
@@ -72,11 +81,12 @@ export async function runScan(db: DB, ep: EndpointRow, deps: ScanDeps): Promise<
         digest = await deps.images.digest(ref);
         putImage(db, ref, digest, now.toISOString());
       }
+      digestOf.set(ref, digest);
       let sbom = getSbom(db, digest);
       if (!sbom || now.getTime() - Date.parse(sbom.generatedAt) >= deps.rescanAfterMs) {
         const dir = await pullTo(ref);
         const s = await deps.images.sbom(path.join(dir, "oci"));
-        const config = await deps.images.config(ref);
+        const config = await deps.images.config(pinRef(ref, digest));
         putSbom(db, digest, { syftVersion: s.syftVersion, imageConfig: config, packages: s.packages }, now.toISOString());
         sbom = { generatedAt: now.toISOString(), syftVersion: s.syftVersion, imageConfig: config, packages: s.packages };
       }
@@ -102,8 +112,10 @@ export async function runScan(db: DB, ep: EndpointRow, deps: ScanDeps): Promise<
     };
     const allPackages = [...factsByRef.values()].flatMap((f) => f.packages);
 
+    const primary = containers.find((c) => c.primary)?.name ?? containers[0]?.name ?? "";
     const evidence = buildEvidence(ep, facts);
-    const { raw, toolOutputs } = await runScanConversation({
+    const { output, toolOutputs } = await runScanConversation({
+      validate: (raw) => validateScanOutput(raw, containers.map((c) => c.name), primary),
       create: deps.create,
       model: deps.model,
       evidence,
@@ -121,13 +133,12 @@ export async function runScan(db: DB, ep: EndpointRow, deps: ScanDeps): Promise<
           return entries.length ? entries.join("\n") : "(empty or missing directory)";
         },
         async readFile(container, p) {
-          return (await (await openFs(refFor(container))).readFile(p)) ?? "(file not found)";
+          return (await (await openFs(refFor(container))).readFile(p, READ_FILE_CAP)) ?? "(file not found)";
         },
       },
     });
 
-    const primary = containers.find((c) => c.primary)?.name ?? containers[0]?.name ?? "";
-    const out = validateScanOutput(raw, containers.map((c) => c.name), primary);
+    const out = output!;
     const corpus = [
       evidenceText(evidence),
       ...toolOutputs,

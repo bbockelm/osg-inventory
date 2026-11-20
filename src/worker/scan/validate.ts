@@ -25,7 +25,6 @@ export function validateScanOutput(raw: unknown, containers: string[], primary: 
   const components: Component[] = list.map((c: any, i: number) => {
     if (typeof c !== "object" || c === null) throw new ScanValidationError(`components[${i}] is not an object`);
     if (typeof c.name !== "string" || c.name.trim() === "") throw new ScanValidationError(`components[${i}].name is missing`);
-    if (!ROLES.has(c.role)) throw new ScanValidationError(`components[${i}].role "${c.role}" is not a valid role`);
     const name = c.name.trim().toLowerCase();
     const displayRaw = c.display_name ?? c.displayName;
     const versionRaw = c.version;
@@ -35,10 +34,10 @@ export function validateScanOutput(raw: unknown, containers: string[], primary: 
       name,
       displayName: typeof displayRaw === "string" && displayRaw.trim() !== "" ? displayRaw.trim() : c.name.trim(),
       version,
-      role: c.role,
+      role: ROLES.has(c.role) ? c.role : "application",
       container: typeof c.container === "string" && known.has(c.container) ? c.container : primary,
       evidence: typeof c.evidence === "string" ? c.evidence.trim() : "",
-      confidence: CONFIDENCES.has(c.confidence) ? c.confidence : "low",
+      confidence: ROLES.has(c.role) && CONFIDENCES.has(c.confidence) ? c.confidence : "low",
       unverified: false,
     };
   });

@@ -210,9 +210,12 @@ describe("validateScanOutput", () => {
     expect(out.components[2]).toMatchObject({ version: "3.11", confidence: "low" });
   });
 
-  test("rejects a missing summary, a bad role, or a nameless component", () => {
+  test("rejects a missing summary or a nameless component; coerces an unknown role", () => {
     expect(() => validateScanOutput({ components: [] }, ["app"], "app")).toThrow(ScanValidationError);
-    expect(() => validateScanOutput({ summary: "s", components: [{ name: "x", role: "boss" }] }, ["app"], "app")).toThrow(/role/);
+    expect(validateScanOutput({ summary: "s", components: [{ name: "x", role: "database", confidence: "high" }] }, ["app"], "app").components[0]).toMatchObject({
+      role: "application",
+      confidence: "low",
+    });
     expect(() => validateScanOutput({ summary: "s", components: [{ role: "server" }] }, ["app"], "app")).toThrow(/name/);
     expect(() => validateScanOutput("nope", ["app"], "app")).toThrow(ScanValidationError);
   });

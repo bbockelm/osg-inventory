@@ -4,6 +4,25 @@ import zlib from "node:zlib";
 import tar from "tar-stream";
 
 const MARK = "…[truncated]";
+const BINARY_SCAN_BYTES = 8 * 1024 * 1024;
+const VERSIONISH = /\d+\.\d+/;
+
+/** Printable runs from a binary that look like they carry a version number. */
+function versionStrings(buf: Buffer, cap = 40): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const re = /[\x20-\x7e]{4,200}/g;
+  const text = buf.toString("latin1");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null && out.length < cap) {
+    const s = m[0].trim();
+    if (VERSIONISH.test(s) && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
+}
 const LIST_CAP = 200;
 
 type EntryKind = "file" | "dir" | "symlink" | "other";
@@ -155,14 +174,25 @@ export class OciImageFs {
       if (norm(h.name) !== target) return false;
       const chunks: Buffer[] = [];
       let size = 0;
+      let binary: boolean | undefined;
       for await (const chunk of stream) {
         const b = chunk as Buffer;
         chunks.push(b);
         size += b.length;
-        if (size > maxBytes) break;
+        if (binary === undefined && size > 0) binary = Buffer.concat(chunks).subarray(0, 8192).includes(0);
+        if (size > (binary ? BINARY_SCAN_BYTES : maxBytes)) break;
       }
       const buf = Buffer.concat(chunks);
-      result = buf.length > maxBytes ? buf.subarray(0, maxBytes).toString("utf8") + MARK : buf.toString("utf8");
+      if (binary ?? buf.subarray(0, 8192).includes(0)) {
+        const strings = versionStrings(buf);
+        result =
+          `(binary file, ${h.size ?? buf.length} bytes; ` +
+          (strings.length ? `version-like strings:)\n${strings.join("\n")}` : "no version-like strings found)");
+        const capped = result.length > maxBytes ? result.slice(0, maxBytes) + MARK : result;
+        result = capped;
+      } else {
+        result = buf.length > maxBytes ? buf.subarray(0, maxBytes).toString("utf8") + MARK : buf.toString("utf8");
+      }
       return true;
     });
     return result;

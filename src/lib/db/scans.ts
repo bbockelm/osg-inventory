@@ -63,10 +63,13 @@ export function saveScanSuccess(
         c.unverified ? 1 : 0,
       );
     }
+    // If a sync changed the endpoint while this scan ran, keep it queued for another scan.
     db.prepare(
-      `UPDATE endpoints SET current_scan_id=?, scan_failures=0, needs_rescan=0, last_scanned_at=?, next_scan_at=?
-       WHERE id=?`,
-    ).run(scanId, s.finishedAt, nextScan, endpointId);
+      `UPDATE endpoints SET current_scan_id=@scanId, scan_failures=0, last_scanned_at=@finishedAt,
+         needs_rescan = CASE WHEN context_hash = @hash THEN 0 ELSE 1 END,
+         next_scan_at = CASE WHEN context_hash = @hash THEN @nextScan ELSE NULL END
+       WHERE id=@id`,
+    ).run({ scanId, finishedAt: s.finishedAt, hash: s.contextHash, nextScan, id: endpointId });
     return scanId;
   })();
 }

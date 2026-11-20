@@ -234,6 +234,17 @@ describe("scan queue", () => {
     });
   });
 
+  test("a scan of an outdated context does not clear a pending rescan", () => {
+    upsertEndpoints(db, [rec("a", { contextHash: "h1" })], T0);
+    const id = idOf("a");
+    upsertEndpoints(db, [rec("a", { contextHash: "h2" })], T1); // sync changed it while the scan ran
+    saveScanSuccess(db, id, { model: "m", contextHash: "h1", digests: {}, output: OUT, startedAt: T0, finishedAt: T2 }, DAY);
+    const ep = getEndpoint(db, id)!;
+    expect(ep.currentScanId).not.toBeNull();
+    expect(ep.needsRescan).toBe(true);
+    expect(pickNextEndpoint(db, T2)?.key).toBe("a");
+  });
+
   test("markNeedsRescan makes the endpoint due now", () => {
     upsertEndpoints(db, [rec("a")], T0);
     const id = idOf("a");
