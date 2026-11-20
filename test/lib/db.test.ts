@@ -9,7 +9,7 @@ import {
   setState,
   startSyncRun,
 } from "@/lib/db/syncRuns";
-import { getEndpoint, markRemoved, rowToEndpoint, upsertEndpoints } from "@/lib/db/endpoints";
+import { getEndpoint, markRemoved, noteStale, rowToEndpoint, upsertEndpoints } from "@/lib/db/endpoints";
 import {
   currentDigests,
   getImage,
@@ -145,6 +145,15 @@ describe("endpoints", () => {
     expect(markRemoved(db, [], ["manifests/y"], T1)).toBe(1);
     expect(getEndpoint(db, idOf("a"))!.removedAt).toBe(T1);
     expect(getEndpoint(db, idOf("b"))!.removedAt).toBeNull();
+  });
+
+  test("noteStale flags unseen endpoints of failed roots, replacing older stale notes", () => {
+    upsertEndpoints(db, [rec("a", { sourcePath: "manifests/x", notes: ["keep me"] }), rec("b", { sourcePath: "manifests/y" })], T0);
+    expect(noteStale(db, [], ["manifests/x"], "stale: root failed to render at abc")).toBe(1);
+    expect(noteStale(db, [], ["manifests/x"], "stale: root failed to render at def")).toBe(1);
+    expect(getEndpoint(db, idOf("a"))!.notes).toEqual(["keep me", "stale: root failed to render at def"]);
+    expect(getEndpoint(db, idOf("b"))!.notes).toEqual([]);
+    expect(noteStale(db, ["a"], ["manifests/x"], "stale: x")).toBe(0);
   });
 
   test("markRemoved keeps seen endpoints and re-upsert revives removed ones", () => {

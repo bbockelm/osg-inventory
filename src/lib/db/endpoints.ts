@@ -104,3 +104,28 @@ export function markRemoved(db: DB, seenKeys: string[], failedRootPaths: string[
   })();
   return n;
 }
+
+/** Append `note` to unseen, non-removed endpoints from the given root paths, replacing earlier "stale: " notes. */
+export function noteStale(db: DB, seenKeys: string[], rootPaths: string[], note: string): number {
+  if (rootPaths.length === 0) return 0;
+  const seen = new Set(seenKeys);
+  const paths = new Set(rootPaths);
+  const rows = db.prepare("SELECT id, key, source_path, notes_json FROM endpoints WHERE removed_at IS NULL").all() as {
+    id: number;
+    key: string;
+    source_path: string;
+    notes_json: string;
+  }[];
+  const upd = db.prepare("UPDATE endpoints SET notes_json=? WHERE id=?");
+  let n = 0;
+  db.transaction(() => {
+    for (const r of rows) {
+      if (seen.has(r.key) || !paths.has(r.source_path)) continue;
+      const notes = (JSON.parse(r.notes_json) as string[]).filter((x) => !x.startsWith("stale: "));
+      notes.push(note);
+      upd.run(JSON.stringify(notes), r.id);
+      n++;
+    }
+  })();
+  return n;
+}
