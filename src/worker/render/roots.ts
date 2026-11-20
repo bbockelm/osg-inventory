@@ -59,6 +59,7 @@ interface QueueItem {
   path: string;
   origin: RootOrigin;
   parent?: string;
+  chain: string[];
   forceNamespace: boolean;
 }
 
@@ -95,6 +96,7 @@ export async function renderAll(repoPath: string, cfg: InventoryConfig, deps: Re
       namespace: e.namespace,
       path: normalizeRepoPath(e.path),
       origin: "entrypoint" as const,
+      chain: [normalizeRepoPath(e.path)],
       forceNamespace: false,
     }));
 
@@ -140,6 +142,7 @@ export async function renderAll(repoPath: string, cfg: InventoryConfig, deps: Re
       cluster: item.cluster,
       namespace: item.forceNamespace ? item.namespace : (obj.metadata?.namespace ?? item.namespace),
       rootPath: item.path,
+      rootChain: item.chain,
     }));
     objects.push(...located);
 
@@ -174,12 +177,14 @@ export async function renderAll(repoPath: string, cfg: InventoryConfig, deps: Re
       const secretName: string | undefined = k.spec?.kubeConfig?.secretRef?.name;
       const cluster = secretName ? mapKubeconfig(secretName, where) : loc.cluster;
       const targetNs: string | undefined = k.spec?.targetNamespace;
+      const hopPath = normalizeRepoPath(k.spec.path);
       queue.push({
         cluster,
         namespace: targetNs ?? loc.namespace,
-        path: normalizeRepoPath(k.spec.path),
+        path: hopPath,
         origin: "flux-kustomization",
         parent: item.path,
+        chain: [...item.chain, hopPath],
         forceNamespace: Boolean(targetNs),
       });
     }
@@ -206,7 +211,13 @@ export async function renderAll(repoPath: string, cfg: InventoryConfig, deps: Re
       const res = await deps.renderHelmRelease(hr, { cluster, namespace, repoObjects, config: cfg });
       if (res.notes.length > 0) rootNotes[hrPath] = res.notes;
       for (const obj of res.objects) {
-        objects.push({ obj, cluster, namespace: obj.metadata?.namespace ?? namespace, rootPath: hrPath });
+        objects.push({
+          obj,
+          cluster,
+          namespace: obj.metadata?.namespace ?? namespace,
+          rootPath: hrPath,
+          rootChain: [...(loc.rootChain ?? [loc.rootPath]), hrPath],
+        });
       }
     } catch (e) {
       summary.status = "failed";

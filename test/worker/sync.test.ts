@@ -130,6 +130,19 @@ describe("runSync", () => {
     expect(endpoint("tiger/osg/Service/collector").removedAt).toBeNull();
   });
 
+  test("a broken parent root keeps the endpoints it reached through Flux hops and HelmReleases", async () => {
+    await runSync(db, deps());
+    fs.writeFileSync(path.join(repo, "manifests/tiger/remote-prod/sync.yaml"), "not: [yaml\n");
+    commit = "c2";
+    clock += 60_000;
+    const r = await runSync(db, deps());
+    expect(r.removed).toBe(0);
+    for (const key of ["edge/svc/Deployment/origin", "edge/svc/Deployment/cache"]) {
+      expect(endpoint(key).removedAt).toBeNull();
+      expect(endpoint(key).notes).toContain("stale: root failed to render at c2");
+    }
+  });
+
   test("a removed object gets removed_at", async () => {
     await runSync(db, deps());
     fs.rmSync(path.join(repo, "manifests/production/collector.yaml"));

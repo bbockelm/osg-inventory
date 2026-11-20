@@ -65,6 +65,7 @@ export function buildEndpointRecords(r: RenderResult): EndpointRecord[] {
       backend,
       notes,
       contextHash: stableHash([ex.source, ...related]),
+      rootChain: ex.rootChain,
     };
     if (!backend.unresolved && primary?.image) rec.primaryImage = primary.image;
     push(rec);

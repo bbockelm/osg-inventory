@@ -120,6 +120,7 @@ export function extractHostEndpoints(objects: Located[]): Omit<EndpointRecord, "
       detail: { hosts: addr.hosts, paths: [], ports, tls: false },
       backend: { services: [], workloads: [{ kind: w.kind, name: w.metadata.name, containers }] },
       contextHash: stableHash([w, cert ?? null, ...mountedConfigMaps(podSpec, scope)]),
+      rootChain: l.rootChain ?? [l.rootPath],
     };
     if (primary?.image) rec.primaryImage = primary.image;
     out.push(rec);

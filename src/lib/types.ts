@@ -50,6 +50,8 @@ export interface Located {
   cluster: string;
   namespace: string;
   rootPath: string;
+  /** Root paths from the entry point down to rootPath (entry → Flux hop → HelmRelease). */
+  rootChain?: string[];
 }
 
 export interface RenderError {
@@ -120,6 +122,8 @@ export interface EndpointRecord {
   primaryImage?: string;
   notes: string[];
   contextHash: string;
+  /** Root paths this endpoint was reached through; a failure of any of them keeps it. */
+  rootChain?: string[];
 }
 
 export interface EndpointRow extends EndpointRecord {

@@ -13,6 +13,7 @@ export interface Exposure {
   detail: EndpointDetail;
   serviceRefs: { name: string; port: string | number }[];
   source: K8sObject;
+  rootChain: string[];
 }
 
 const TRAEFIK_GROUPS = ["traefik.io/", "traefik.containo.us/"];
@@ -59,6 +60,7 @@ function base(l: Located, sourceKind: string) {
     sourceName: l.obj.metadata.name,
     sourcePath: l.rootPath,
     source: l.obj,
+    rootChain: l.rootChain ?? [l.rootPath],
   };
 }
 

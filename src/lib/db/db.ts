@@ -125,6 +125,12 @@ export function migrate(db: DB): void {
       db.pragma("user_version = 1");
     })();
   }
+  if (version < 2) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE endpoints ADD COLUMN root_chain_json TEXT NOT NULL DEFAULT '[]'");
+      db.pragma("user_version = 2");
+    })();
+  }
 }
 
 export function openDb(file: string, opts: { readonly?: boolean } = {}): DB {
