@@ -20,6 +20,8 @@ export interface SyncDeps {
   loadConfig(): { config: InventoryConfig; hash: string };
   makeRenderDeps(repoPath: string): RenderDeps;
   now(): Date;
+  /** Re-render an unchanged commit after this long when some roots failed (transient chart/registry errors). */
+  renderRetryMs?: number;
 }
 
 export interface SyncResult {
@@ -82,7 +84,10 @@ export async function runSync(db: DB, deps: SyncDeps): Promise<SyncResult> {
   const { config, hash } = deps.loadConfig();
   setState(db, "repo_url", config.repo.url);
   const last = lastSuccessfulSync(db);
-  if (last && last.commitSha === commit && last.configHash === hash) {
+  const retryMs = deps.renderRetryMs ?? 3_600_000;
+  const unchanged = last && last.commitSha === commit && last.configHash === hash;
+  const retryDue = last && last.rootsFailed > 0 && deps.now().getTime() - Date.parse(last.finishedAt) >= retryMs;
+  if (unchanged && !retryDue) {
     return { skipped: true, commit, endpoints: 0, errors: 0, removed: 0 };
   }
 

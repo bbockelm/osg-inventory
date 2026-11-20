@@ -97,7 +97,7 @@ describe("sync runs and state", () => {
     finishSyncRun(db, a, { status: "ok", rootsOk: 3, rootsFailed: 0 }, T0);
     const b = startSyncRun(db, "bbb", "c2", T1);
     finishSyncRun(db, b, { status: "failed", rootsOk: 0, rootsFailed: 0, error: "x" }, T1);
-    expect(lastSuccessfulSync(db)).toEqual({ commitSha: "aaa", configHash: "c1" });
+    expect(lastSuccessfulSync(db)).toEqual({ commitSha: "aaa", configHash: "c1", rootsFailed: 0, finishedAt: T0 });
   });
 
   test("roots and render errors are stored per run", () => {

@@ -19,11 +19,17 @@ export function finishSyncRun(
   ).run(r.status, r.rootsOk, r.rootsFailed, r.error ?? null, now, id);
 }
 
-export function lastSuccessfulSync(db: DB): { commitSha: string; configHash: string } | undefined {
+export function lastSuccessfulSync(
+  db: DB,
+): { commitSha: string; configHash: string; rootsFailed: number; finishedAt: string } | undefined {
   const row = db
-    .prepare("SELECT commit_sha, config_hash FROM sync_runs WHERE status='ok' ORDER BY id DESC LIMIT 1")
-    .get() as { commit_sha: string; config_hash: string } | undefined;
-  return row ? { commitSha: row.commit_sha, configHash: row.config_hash } : undefined;
+    .prepare(
+      "SELECT commit_sha, config_hash, roots_failed, finished_at FROM sync_runs WHERE status='ok' ORDER BY id DESC LIMIT 1",
+    )
+    .get() as { commit_sha: string; config_hash: string; roots_failed: number; finished_at: string } | undefined;
+  return row
+    ? { commitSha: row.commit_sha, configHash: row.config_hash, rootsFailed: row.roots_failed, finishedAt: row.finished_at }
+    : undefined;
 }
 
 export function recordRoots(db: DB, runId: number, roots: RootSummary[]): void {

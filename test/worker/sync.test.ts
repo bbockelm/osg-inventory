@@ -143,6 +143,28 @@ describe("runSync", () => {
     }
   });
 
+  test("a sync with failed roots is retried after an hour even without a new commit", async () => {
+    let helmUp = false;
+    const flaky = (): SyncDeps => ({
+      ...deps(),
+      makeRenderDeps: (repoPath: string): RenderDeps => ({
+        kustomizeBuild: (p) => kustomizeBuild(repoPath, p),
+        renderHelmRelease: async () => {
+          if (!helmUp) throw new Error("chart repo unreachable");
+          return { objects: [structuredClone(CACHE_DEPLOYMENT)], notes: [] };
+        },
+      }),
+    });
+    await runSync(db, flaky());
+    expect(keys()).not.toContain("edge/svc/Deployment/cache");
+    helmUp = true;
+    clock += 10 * 60_000;
+    expect((await runSync(db, flaky())).skipped).toBe(true);
+    clock += 60 * 60_000;
+    expect((await runSync(db, flaky())).skipped).toBe(false);
+    expect(keys()).toContain("edge/svc/Deployment/cache");
+  });
+
   test("a removed object gets removed_at", async () => {
     await runSync(db, deps());
     fs.rmSync(path.join(repo, "manifests/production/collector.yaml"));
