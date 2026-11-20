@@ -10,3 +10,6 @@ work
 docs
 deploy
 *.log
+# Local-only prototype files: an admin password, SBOM caches, and code the image does not use.
+prototypes
+.impeccable

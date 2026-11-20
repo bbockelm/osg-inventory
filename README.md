@@ -23,8 +23,8 @@ One image, two processes sharing a SQLite database:
 
 | Process | Command | Job |
 | --- | --- | --- |
-| web | `next start` | The table, search and `/status`. Opens the database read-only. |
-| worker | `node dist/worker/cli.mjs` | **Sync** every 10 minutes: pull the repo, render the configured entry points (kustomize, helm, Flux hops), record endpoints. **Scan** one endpoint every 5 minutes: resolve image digests, pull and catalogue images (crane, syft), ask the model, store the result. |
+| web | `node server.js` (Next.js standalone) | The table, search and `/status`. Opens the database read-only. |
+| worker | `node dist/worker/cli.cjs` | **Sync** every 10 minutes: pull the repo, render the configured entry points (kustomize, helm, Flux hops), record endpoints. **Scan** one endpoint every 5 minutes: resolve image digests, pull and catalogue images (crane, syft), ask the model, store the result. |
 
 The worker needs `git`, `kustomize` (v5), `helm`, `syft` and `crane` on its `PATH`; the
 Docker image pins all of them.
@@ -141,4 +141,23 @@ worker, `strategy: Recreate`) on a ReadWriteOnce volume, behind oauth2-proxy wit
 The access group, hostname and namespace are left as `CHANGE-ME`: the inventory lists
 software versions of internet-facing services, so it must never ship open to every
 CILogon account. [`deploy/sealed-secrets.README.md`](deploy/sealed-secrets.README.md)
-lists the secrets to create and the network egress the worker needs.
+lists the secrets to create. [`deploy/networkpolicy.yaml`](deploy/networkpolicy.yaml) fits a
+namespace that denies all traffic by default, as osgdev does: only the login proxy may reach the
+pod, and the worker may reach public addresses on ports 22 and 443 (GitHub, the NRP LLM API,
+registries, chart repositories).
+
+### Container image
+
+[`.github/workflows/container.yml`](.github/workflows/container.yml) lints, type-checks and runs
+the test suite (in the image's `test` target, with the pinned CLI tools), then publishes a
+linux/amd64 image to `ghcr.io/djw8605/osg-inventory`. The package is public, so tiger
+pulls it without a pull secret.
+
+| Push | Tags |
+|---|---|
+| tag `vX.Y.Z` | `X.Y.Z`, `X.Y` |
+| branch `main` | `main`, `latest`, `sha-<short>` |
+| pull request | built and tested, not published |
+
+To release: tag `main` (`git tag v0.1.1 && git push origin v0.1.1`), wait for the workflow, then
+set the new tag on both containers in `deploy/deployment.yaml` in tiger-osg-config.

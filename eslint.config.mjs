@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Worker bundles built by tsup (npm run build:worker).
+    "dist/**",
   ]),
 ]);
 
