@@ -1,0 +1,47 @@
+{
+  "descriptor": {
+    "name": "syft",
+    "version": "1.57.2"
+  },
+  "artifacts": [
+    {
+      "id": "0df337d25a2602d5",
+      "name": "alpine-baselayout",
+      "version": "3.6.8-r1",
+      "type": "apk",
+      "foundBy": "apk-db-cataloger",
+      "locations": [
+        {
+          "path": "/lib/apk/db/installed",
+          "layerID": "sha256:0d853d50b128aa460b47e7121849463a14b18d4fd976caf5014744aae24d28aa"
+        }
+      ]
+    },
+    {
+      "id": "e369eeab902c3cf0",
+      "name": "musl",
+      "version": "1.2.5-r9",
+      "type": "apk",
+      "foundBy": "apk-db-cataloger",
+      "locations": [
+        {
+          "path": "/lib/apk/db/installed",
+          "layerID": "sha256:0d853d50b128aa460b47e7121849463a14b18d4fd976caf5014744aae24d28aa"
+        }
+      ]
+    },
+    {
+      "id": "3c9251e68aafb845",
+      "name": "nginx",
+      "version": "1.27.5-r1",
+      "type": "apk",
+      "foundBy": "apk-db-cataloger",
+      "locations": [
+        {
+          "path": "/lib/apk/db/installed",
+          "layerID": "sha256:0d853d50b128aa460b47e7121849463a14b18d4fd976caf5014744aae24d28aa"
+        }
+      ]
+    }
+  ]
+}
