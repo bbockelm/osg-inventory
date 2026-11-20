@@ -5,6 +5,7 @@ import { getReadDb } from "@/lib/db/client";
 import { getStatus } from "@/lib/db/read";
 import { formatAgo } from "@/lib/format";
 import type { RenderError } from "@/lib/types";
+import { DocumentTitle } from "../components/DocumentTitle";
 
 const STAGE_TITLE: Record<RenderError["stage"], string> = {
   kustomize: "Kustomize builds that failed",
@@ -28,56 +29,34 @@ async function Status() {
   }
   const st = getStatus(db, now);
   const stages = (["kustomize", "helm", "hop"] as const).filter((s) => st.renderErrors.some((e) => e.stage === s));
+  const failedRoots = st.roots.filter((r) => r.status === "failed");
+  const okRoots = st.roots.length - failedRoots.length;
 
   return (
-    <div className="status-page">
+    <>
+      {st.lastSyncError && <p className="banner">The last sync attempt failed before rendering: {st.lastSyncError}</p>}
       {st.scanDisabled && <p className="banner">Scanning is off: {st.scanDisabled}.</p>}
       {st.rateLimitedUntil && Date.parse(st.rateLimitedUntil) > Date.parse(now) && (
-        <p className="banner">The NRP model service asked the scanner to slow down. Scanning resumes {st.rateLimitedUntil}.</p>
-      )}
-
-      <h2>Recent syncs</h2>
-      {st.syncRuns.length === 0 ? (
-        <p className="pending">No syncs yet.</p>
-      ) : (
-        <div className="table-wrap">
-          <table className="inv">
-            <thead>
-              <tr>
-                <th scope="col">Commit</th>
-                <th scope="col">Started</th>
-                <th scope="col">Result</th>
-                <th scope="col">Roots rendered</th>
-                <th scope="col">Roots failed</th>
-              </tr>
-            </thead>
-            <tbody>
-              {st.syncRuns.map((r) => (
-                <tr key={r.id}>
-                  <td className="mono">{r.commitSha.slice(0, 12)}</td>
-                  <td>{formatAgo(r.startedAt, now)}</td>
-                  <td>{r.error ? `${r.status}: ${r.error}` : r.status}</td>
-                  <td>{r.rootsOk}</td>
-                  <td>{r.rootsFailed}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <p className="banner">
+          The NRP model service asked the scanner to slow down. Scanning resumes at {st.rateLimitedUntil.slice(11, 16)} UTC.
+        </p>
       )}
 
       <h2>Render errors in the latest sync</h2>
-      {stages.length === 0 && <p className="pending">None.</p>}
+      {stages.length === 0 ? (
+        <p className="quiet">None. Every source rendered.</p>
+      ) : (
+        <p className="lede">Anything these sources deploy is missing from the inventory until they render again.</p>
+      )}
       {stages.map((stage) => (
         <div key={stage}>
-          <h3 style={{ fontSize: 15, margin: "16px 0 6px" }}>{STAGE_TITLE[stage]}</h3>
+          <h3>{STAGE_TITLE[stage]}</h3>
           <div className="table-wrap">
             <table className="inv">
               <thead>
                 <tr>
                   <th scope="col">Cluster / namespace</th>
-                  <th scope="col">Path</th>
-                  <th scope="col">Object</th>
+                  <th scope="col">Source</th>
                   <th scope="col">Message</th>
                 </tr>
               </thead>
@@ -89,11 +68,11 @@ async function Status() {
                       <td className="where">
                         {e.cluster} <span className="ns">/ {e.namespace}</span>
                       </td>
-                      <td className="mono">{e.path}</td>
-                      <td className="mono">{e.object ?? ""}</td>
-                      <td className="mono" style={{ whiteSpace: "pre-wrap", maxWidth: 640 }}>
-                        {e.message}
+                      <td className="mono">
+                        {e.path}
+                        {e.object && <div className="sub">{e.object}</div>}
                       </td>
+                      <td className="msg">{e.message}</td>
                     </tr>
                   ))}
               </tbody>
@@ -104,7 +83,7 @@ async function Status() {
 
       <h2>Failed scans</h2>
       {st.failedScans.length === 0 ? (
-        <p className="pending">None.</p>
+        <p className="quiet">None.</p>
       ) : (
         <div className="table-wrap">
           <table className="inv">
@@ -122,9 +101,7 @@ async function Status() {
                   <td className="mono">{f.key}</td>
                   <td>{f.failures}</td>
                   <td>{formatAgo(f.at, now)}</td>
-                  <td className="mono" style={{ whiteSpace: "pre-wrap", maxWidth: 640 }}>
-                    {f.error}
-                  </td>
+                  <td className="msg">{f.error}</td>
                 </tr>
               ))}
             </tbody>
@@ -134,56 +111,80 @@ async function Status() {
 
       <h2>Next up for scanning</h2>
       {st.queue.length === 0 ? (
-        <p className="pending">Nothing is waiting.</p>
+        <p className="quiet">Nothing is waiting.</p>
       ) : (
-        <ol className="mono" style={{ paddingLeft: 22, lineHeight: 1.7 }}>
+        <ol className="queue">
           {st.queue.map((q) => (
             <li key={q.key}>
-              {q.key} <span style={{ color: "var(--ink-muted)", fontFamily: "var(--font-sans)" }}>{QUEUE_REASON[q.reason]}</span>
+              <span className="mono">{q.key}</span> <span className="quiet">{QUEUE_REASON[q.reason]}</span>
             </li>
           ))}
         </ol>
       )}
 
-      <h2>Roots in the latest sync</h2>
-      <div className="table-wrap">
-        <table className="inv">
-          <thead>
-            <tr>
-              <th scope="col">Cluster / namespace</th>
-              <th scope="col">Path</th>
-              <th scope="col">Reached via</th>
-              <th scope="col">Result</th>
-            </tr>
-          </thead>
-          <tbody>
-            {st.roots.map((r) => (
-              <tr key={`${r.cluster}/${r.namespace}/${r.path}`}>
-                <td className="where">
-                  {r.cluster} <span className="ns">/ {r.namespace}</span>
-                </td>
-                <td className="mono">{r.path}</td>
-                <td>{r.origin === "entrypoint" ? "entry point" : `${r.origin} from ${r.parent ?? "?"}`}</td>
-                <td className={r.status === "failed" ? "inferred" : undefined}>{r.status}</td>
+      <h2>Recent syncs</h2>
+      {st.syncRuns.length === 0 ? (
+        <p className="quiet">No syncs yet.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="inv">
+            <thead>
+              <tr>
+                <th scope="col">Commit</th>
+                <th scope="col">Started</th>
+                <th scope="col">Result</th>
+                <th scope="col">Sources rendered</th>
+                <th scope="col">Sources failed</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+            </thead>
+            <tbody>
+              {st.syncRuns.map((r) => (
+                <tr key={r.id}>
+                  <td className="mono">{r.commitSha.slice(0, 12)}</td>
+                  <td>{formatAgo(r.startedAt, now)}</td>
+                  <td className={r.status === "ok" ? undefined : "warn"}>{r.error ? `${r.status}: ${r.error}` : r.status}</td>
+                  <td>{r.rootsOk}</td>
+                  <td className={r.rootsFailed > 0 ? "warn" : undefined}>{r.rootsFailed}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <h2>Sources in the latest sync</h2>
+      <p className="lede">
+        {okRoots} rendered.{" "}
+        {failedRoots.length > 0 ? `${failedRoots.length} failed:` : "None failed."}
+      </p>
+      {failedRoots.length > 0 && (
+        <ul className="missing">
+          {failedRoots.map((r) => (
+            <li key={`${r.cluster}/${r.namespace}/${r.path}`}>
+              <span className="mono">{r.path}</span>{" "}
+              <span className="quiet">
+                {r.cluster} / {r.namespace}, {r.origin === "entrypoint" ? "entry point" : `${r.origin} from ${r.parent ?? "?"}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
 export default function StatusPage() {
   return (
-    <main className="shell">
+    <main className="shell status-page">
+      <DocumentTitle title="Status: OSG Inventory" />
       <header className="topbar">
-        <h1 className="brand">
+        <p className="brand">
           <Link href="/">OSG Inventory</Link>
-        </h1>
+        </p>
         <Link href="/">Back to the inventory</Link>
       </header>
-      <Suspense fallback={<p className="result-line">Loading status…</p>}>
+      <h1>Status</h1>
+      <Suspense fallback={<p className="lede">Loading status…</p>}>
         <Status />
       </Suspense>
     </main>

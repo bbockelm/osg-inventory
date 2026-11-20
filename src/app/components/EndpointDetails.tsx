@@ -2,27 +2,25 @@ import type { EndpointView } from "@/lib/db/read";
 import { formatAgo, shortDigest } from "@/lib/format";
 import { githubTreeUrl } from "@/lib/github";
 import type { ContainerInfo } from "@/lib/types";
+import { Host } from "./Host";
 import { SoftwareChip } from "./SoftwareChips";
 
-const ADDRESS_SOURCE: Record<string, string> = {
-  nodeSelector: "the pod's node selector",
-  none: "no hostname found in the manifests",
-};
-
 function addressSourceText(src: string): string {
-  if (src.startsWith("certificate:")) return `cert-manager Certificate ${src.slice("certificate:".length)}`;
-  if (src.startsWith("env:")) return `env var ${src.slice("env:".length)}`;
-  return ADDRESS_SOURCE[src] ?? src;
+  if (src.startsWith("certificate:")) return `inferred from the cert-manager Certificate ${src.slice("certificate:".length)}`;
+  if (src.startsWith("env:")) return `inferred from the ${src.slice("env:".length)} environment variable`;
+  if (src === "nodeSelector") return "inferred from the node the pod is pinned to";
+  if (src === "none") return "no hostname found in the manifests";
+  return src;
 }
 
 function originText(ep: EndpointView): string {
   switch (ep.rootOrigin) {
     case "entrypoint":
-      return "configured entry point";
+      return "a configured entry point";
     case "flux-kustomization":
-      return `Flux Kustomization from ${ep.rootParent ?? "?"}`;
+      return `a Flux Kustomization in ${ep.rootParent ?? "?"}`;
     case "helmrelease":
-      return `HelmRelease rendered from ${ep.rootParent ?? "?"}`;
+      return `a HelmRelease in ${ep.rootParent ?? "?"}`;
     default:
       return "unknown";
   }
@@ -32,9 +30,10 @@ function Container({ c, ep }: { c: ContainerInfo; ep: EndpointView }) {
   const comps = ep.components.filter((x) => x.container === c.name);
   const digest = ep.digests[c.name];
   const ports = c.ports
-    .map((p) => `${p.containerPort}${p.hostPort !== undefined ? `→host ${p.hostPort}` : ""}${p.name ? ` (${p.name})` : ""}`)
+    .map((p) => `${p.containerPort}${p.hostPort !== undefined ? ` (host ${p.hostPort})` : ""}${p.name ? ` ${p.name}` : ""}`)
     .join(", ");
   const cmd = [...(c.command ?? []), ...(c.args ?? [])].join(" ");
+  const configs = c.mounts.filter((m) => m.configMap);
   return (
     <div className="container">
       <h4>
@@ -43,7 +42,7 @@ function Container({ c, ep }: { c: ContainerInfo; ep: EndpointView }) {
       </h4>
       <dl className="facts">
         <dt>Image</dt>
-        <dd className="mono">{c.image || "(set by the operator)"}</dd>
+        <dd className="mono">{c.image || "set by the operator"}</dd>
         {digest && (
           <>
             <dt>Digest</dt>
@@ -64,15 +63,10 @@ function Container({ c, ep }: { c: ContainerInfo; ep: EndpointView }) {
             <dd className="mono">{ports}</dd>
           </>
         )}
-        {c.mounts.some((m) => m.configMap) && (
+        {configs.length > 0 && (
           <>
             <dt>Config</dt>
-            <dd className="mono">
-              {c.mounts
-                .filter((m) => m.configMap)
-                .map((m) => `${m.configMap} → ${m.mountPath}`)
-                .join(", ")}
-            </dd>
+            <dd className="mono">{configs.map((m) => `${m.configMap} at ${m.mountPath}`).join(", ")}</dd>
           </>
         )}
       </dl>
@@ -91,20 +85,20 @@ function Container({ c, ep }: { c: ContainerInfo; ep: EndpointView }) {
               <tr key={`${x.name}-${i}`}>
                 <td>
                   <SoftwareChip c={x} />
-                  <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>{x.displayName}</div>
+                  <div className="sub">{x.displayName}</div>
                 </td>
                 <td>{x.role}</td>
                 <td>
                   {x.confidence}
-                  {x.unverified && <div style={{ fontSize: 12.5, color: "var(--amber)" }}>version not in evidence</div>}
+                  {x.unverified && <div className="sub warn">version not in the evidence</div>}
                 </td>
-                <td>{x.evidence}</td>
+                <td className="evidence">{x.evidence}</td>
               </tr>
             ))}
           </tbody>
         </table>
       ) : (
-        ep.scannedAt && <p className="pending">No important software listed for this container.</p>
+        ep.scanned && <p className="quiet">Nothing notable found in this container.</p>
       )}
     </div>
   );
@@ -123,14 +117,23 @@ export function EndpointDetails({
 }) {
   const sourcePath = ep.sourcePath.startsWith("helmrelease:") ? ep.rootParent : ep.sourcePath;
   const link = repoUrl && commitSha && sourcePath ? githubTreeUrl(repoUrl, commitSha, sourcePath) : null;
-  const hosts = ep.detail.hosts;
-  const ports = ep.detail.ports.map((p) => `${p.port}/${p.protocol}${p.name ? ` (${p.name})` : ""}`).join(", ");
+  const ports = ep.detail.ports.map((p) => `${p.port}/${p.protocol}${p.name ? ` ${p.name}` : ""}`).join(", ");
 
   return (
     <div className="detail">
-      <div>
-        <h3>What it is</h3>
-        <p>{ep.summary ?? "Not scanned yet. The scanner works through endpoints a few at a time."}</p>
+      <div className="detail-head">
+        <div>
+          <h3>What it is</h3>
+          <p>{ep.summary ?? (ep.scanned ? "The scan gave no summary." : "Not scanned yet.")}</p>
+          {ep.lastScanError && (
+            <p className="scan-error">
+              The last {ep.scanFailures === 1 ? "scan" : `${ep.scanFailures} scans`} failed: <span className="mono">{ep.lastScanError}</span>
+            </p>
+          )}
+        </div>
+        <a className="permalink" href={`#ep-${ep.id}`}>
+          Link to this endpoint
+        </a>
       </div>
 
       <div className="detail-grid">
@@ -138,11 +141,13 @@ export function EndpointDetails({
           <h3>How it is reached</h3>
           <dl className="facts">
             <dt>Address</dt>
-            <dd className="mono">{ep.address}</dd>
-            {hosts.length > 1 && (
+            <dd className="mono">
+              <Host value={ep.address} />
+            </dd>
+            {ep.detail.hosts.length > 1 && (
               <>
                 <dt>All hosts</dt>
-                <dd className="mono">{hosts.join(", ")}</dd>
+                <dd className="mono">{ep.detail.hosts.join(", ")}</dd>
               </>
             )}
             {ep.detail.paths.length > 0 && (
@@ -159,7 +164,7 @@ export function EndpointDetails({
             )}
             {ep.addressSource && (
               <>
-                <dt>Address from</dt>
+                <dt>Hostname</dt>
                 <dd>{addressSourceText(ep.addressSource)}</dd>
               </>
             )}
@@ -178,49 +183,37 @@ export function EndpointDetails({
             </dd>
             <dt>Source</dt>
             <dd className="mono">{link ? <a href={link}>{ep.sourcePath}</a> : ep.sourcePath}</dd>
-            <dt>Reached via</dt>
+            <dt>Found via</dt>
             <dd>{originText(ep)}</dd>
             <dt>Last scan</dt>
-            <dd>{ep.scannedAt ? `${formatAgo(ep.scannedAt, now)} with ${ep.model ?? "?"}` : "not yet"}</dd>
+            <dd>{ep.scannedAt ? `${formatAgo(ep.scannedAt, now)} with ${ep.model ?? "unknown model"}` : "never"}</dd>
           </dl>
         </div>
       </div>
 
       <div>
-        <h3>Backend</h3>
+        <h3>What serves it</h3>
         {ep.backend.unresolved ? (
-          <p className="pending">{ep.backend.unresolved}</p>
+          <p className="quiet">The backend could not be traced in the manifests: {ep.backend.unresolved}.</p>
         ) : (
-          <div className="chain">
-            <span className="hop mono">
-              {ep.sourceKind}/{ep.sourceName}
-            </span>
+          <ol className="chain">
+            {!ep.backend.workloads.some((w) => w.kind === ep.sourceKind && w.name === ep.sourceName) && (
+              <li className="mono">
+                {ep.sourceKind}/{ep.sourceName}
+              </li>
+            )}
             {ep.backend.services.length > 0 && (
-              <>
-                <span className="arrow" aria-hidden="true">
-                  ›
-                </span>
-                <span className="hop mono">
-                  {ep.backend.services.map((s) => `${s.name}:${s.port}`).join(", ")}
-                </span>
-              </>
+              <li className="mono">Service {ep.backend.services.map((s) => (s.port === "*" ? s.name : `${s.name}:${s.port}`)).join(", ")}</li>
             )}
             {ep.backend.workloads.map((w) => (
-              <span key={`${w.kind}/${w.name}`} style={{ display: "contents" }}>
-                <span className="arrow" aria-hidden="true">
-                  ›
-                </span>
-                <span className="hop mono">
-                  {w.kind}/{w.name}
-                  {w.customResource?.version ? ` v${w.customResource.version}` : ""}
-                </span>
-              </span>
+              <li key={`${w.kind}/${w.name}`} className="mono">
+                {w.kind}/{w.name}
+                {w.customResource?.version ? ` (version ${w.customResource.version})` : ""}
+              </li>
             ))}
-          </div>
+          </ol>
         )}
-        {ep.backend.workloads.map((w) =>
-          w.containers.map((c) => <Container key={`${w.kind}/${w.name}/${c.name}`} c={c} ep={ep} />),
-        )}
+        {ep.backend.workloads.map((w) => w.containers.map((c) => <Container key={`${w.kind}/${w.name}/${c.name}`} c={c} ep={ep} />))}
       </div>
 
       {ep.notes.length > 0 && (

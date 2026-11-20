@@ -8,6 +8,8 @@ import { saveScanFailure, saveScanSuccess } from "@/lib/db/scans";
 import { finishSyncRun, recordRenderErrors, recordRoots, setState, startSyncRun } from "@/lib/db/syncRuns";
 import { getReadDb } from "@/lib/db/client";
 import { getInventory, getStatus } from "@/lib/db/read";
+import { slimEndpoint } from "@/lib/view";
+import { toCsv, toJson } from "@/lib/export";
 import type { EndpointRecord } from "@/lib/types";
 
 const T0 = "2026-11-19T00:00:00.000Z";
@@ -120,7 +122,7 @@ describe("getInventory", () => {
     expect(getInventory(db, { type: "http" }).rows).toHaveLength(1);
     expect(getInventory(db, { namespace: "svc" }).rows).toHaveLength(1);
     const f = getInventory(db, { cluster: "edge" }).facets;
-    expect(f).toEqual({ clusters: ["edge", "tiger"], namespaces: ["osg", "svc"], types: ["http", "loadbalancer"] });
+    expect(f).toEqual({ clusters: ["edge", "tiger"], namespaces: ["osg", "svc"], types: ["http", "loadbalancer"], software: ["tomcat"] });
   });
 
   test("components without a version land in versionUnknown", () => {
@@ -155,6 +157,89 @@ describe("getInventory", () => {
   test("failed scans do not count as scanned", () => {
     saveScanFailure(db, idOf("edge/svc/Deployment/cache"), { error: "x", startedAt: T0, finishedAt: T0 });
     expect(getInventory(db, {}).header.scanned).toBe(1);
+  });
+});
+
+describe("inventory for the redesigned results", () => {
+  test("coverage, scanned flag, scan errors, software facet and missing sources", () => {
+    saveScanFailure(db, idOf("edge/svc/Deployment/cache"), { error: "registry unreachable", startedAt: T0, finishedAt: T0 });
+    setState(db, "scan_disabled", "NRP_MODEL is not set");
+    const r = getInventory(db, {}, T0);
+    expect(r.header).toMatchObject({ total: 2, scanned: 1, notScannable: 0, scanDisabled: "NRP_MODEL is not set" });
+    const cache = r.rows.find((x) => x.key === "edge/svc/Deployment/cache")!;
+    expect(cache).toMatchObject({ scanned: false, lastScanError: "registry unreachable" });
+    expect(r.rows.find((x) => x.key === "tiger/osg/Ingress/a/a.org")).toMatchObject({ scanned: true, lastScanError: null });
+    expect(r.facets.software).toEqual(["tomcat"]);
+    expect(r.missing).toEqual([{ cluster: "tiger", namespace: "x", path: "manifests/x", stage: "kustomize", message: "bad" }]);
+  });
+
+  test("a version search reports buckets and how the query was read", () => {
+    const r = getInventory(db, { q: "tomcat<9.0.90 nosuchapp:1" }, T0);
+    expect(r.query).toEqual({
+      text: [],
+      components: [{ name: "tomcat", op: "<", version: "9.0.90" }],
+      interpretedAsText: ["nosuchapp:1"],
+    });
+    expect(r.notChecked).toEqual([]);
+  });
+
+  test("slimEndpoint keeps what the table shows and drops env values and ConfigMap data", () => {
+    const ep = getInventory(db, {}, T0).rows[1];
+    ep.backend.workloads = [
+      {
+        kind: "Deployment",
+        name: "a",
+        containers: [
+          {
+            name: "app",
+            image: "app:1",
+            primary: true,
+            ports: [{ containerPort: 80 }],
+            env: [{ name: "TOKEN", value: "hunter2" }],
+            mounts: [{ mountPath: "/etc/app", configMap: "cfg", configMapData: { "app.conf": "password=x" } }],
+            command: ["/app"],
+          },
+        ],
+      },
+    ];
+    const slim = slimEndpoint(ep);
+    expect(JSON.stringify(slim)).not.toContain("hunter2");
+    expect(JSON.stringify(slim)).not.toContain("password=x");
+    const c = slim.backend.workloads[0].containers[0];
+    expect(c).toMatchObject({ name: "app", image: "app:1", command: ["/app"], mounts: [{ mountPath: "/etc/app", configMap: "cfg" }] });
+    expect(c.env).toEqual([]);
+  });
+});
+
+describe("export", () => {
+  test("CSV has one row per endpoint with the verdict bucket, software and a source link", () => {
+    const inv = getInventory(db, { q: "tomcat<9.0.90" }, T0);
+    const csv = toCsv(inv, { repoUrl: "https://github.com/o/r", commitSha: "abc123" });
+    const lines = csv.trim().split("\r\n");
+    expect(lines[0]).toBe(
+      "verdict,address,hosts,ports,type,cluster,namespace,software,matched,confidence,evidence,image,source,scanned_at,model,notes",
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain("confirmed,https://a.org,tiger/osg/Ingress/a/a.org,,http,tiger,osg,"); // fixture hosts = key
+    expect(lines[1]).toContain("tomcat 9.0.85");
+    expect(lines[1]).toContain("https://github.com/o/r/tree/abc123/manifests/production");
+  });
+
+  test("CSV escapes commas, quotes and newlines and neutralizes formula injection", () => {
+    const inv = getInventory(db, {}, T0);
+    inv.rows[1].summary = 'say "hi", ok';
+    inv.rows[1].components[0].evidence = "=HYPERLINK(\"http://evil\")\nline2";
+    const csv = toCsv(inv, {});
+    expect(csv).toContain(`"'=HYPERLINK(""http://evil"")\nline2"`);
+  });
+
+  test("JSON carries the buckets and the query", () => {
+    const inv = getInventory(db, { q: "tomcat<9.0.90" }, T0);
+    const j = JSON.parse(toJson(inv, { repoUrl: "https://github.com/o/r", commitSha: "abc123" }));
+    expect(j.query.components[0]).toEqual({ name: "tomcat", op: "<", version: "9.0.90" });
+    expect(j.confirmed[0]).toMatchObject({ address: "https://a.org", software: [{ name: "tomcat", version: "9.0.85" }] });
+    expect(j.confirmed[0].source).toBe("https://github.com/o/r/tree/abc123/manifests/production");
+    expect(JSON.stringify(j)).not.toContain("configMapData");
   });
 });
 

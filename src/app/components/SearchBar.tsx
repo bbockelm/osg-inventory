@@ -1,26 +1,10 @@
-"use client";
+const EXAMPLES = ["xrootd<5.8", "pelican:7.26", "httpd>=2.4", "nautilus"];
 
-import { useRef } from "react";
-
-const EXAMPLES = ["tomcat<9.0.90", "nginx:1.25", "pelican>=7.10", "xrootd"];
-
-function Select({
-  name,
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  name: string;
-  label: string;
-  value?: string;
-  options: string[];
-  onChange: () => void;
-}) {
+function Select({ name, label, value, options }: { name: string; label: string; value?: string; options: string[] }) {
   return (
     <label>
       {label}
-      <select name={name} defaultValue={value ?? ""} onChange={onChange}>
+      <select name={name} defaultValue={value ?? ""}>
         <option value="">all</option>
         {options.map((o) => (
           <option key={o} value={o}>
@@ -43,12 +27,10 @@ export function SearchBar({
   cluster?: string;
   namespace?: string;
   type?: string;
-  facets: { clusters: string[]; namespaces: string[]; types: string[] };
+  facets: { clusters: string[]; namespaces: string[]; types: string[]; software: string[] };
 }) {
-  const form = useRef<HTMLFormElement>(null);
-  const submit = () => form.current?.requestSubmit();
   return (
-    <form ref={form} className="query" method="get" action="/" role="search">
+    <form className="query" method="get" action="/" role="search">
       <label className="ask" htmlFor="q">
         Where are we running…
       </label>
@@ -58,20 +40,28 @@ export function SearchBar({
           name="q"
           className="query-input"
           defaultValue={q ?? ""}
-          placeholder="tomcat<9.0.90   or a hostname, image, namespace"
+          placeholder="xrootd<5.8, a hostname, an image, a namespace"
           autoComplete="off"
           spellCheck={false}
+          list="software-names"
           aria-describedby="query-help"
         />
+        <datalist id="software-names">
+          {facets.software.map((s) => (
+            <option key={s} value={s} />
+          ))}
+        </datalist>
         <button className="btn" type="submit">
           Search
         </button>
       </div>
       <div className="filters">
-        <Select name="cluster" label="Cluster" value={cluster} options={facets.clusters} onChange={submit} />
-        <Select name="namespace" label="Namespace" value={namespace} options={facets.namespaces} onChange={submit} />
-        <Select name="type" label="Type" value={type} options={facets.types} onChange={submit} />
-        <span className="examples" id="query-help">
+        <Select name="cluster" label="Cluster" value={cluster} options={facets.clusters} />
+        <Select name="namespace" label="Namespace" value={namespace} options={facets.namespaces} />
+        <Select name="type" label="Type" value={type} options={facets.types} />
+      </div>
+      <div className="query-help" id="query-help">
+        <span className="examples">
           Try
           {EXAMPLES.map((e) => (
             <a key={e} href={`/?q=${encodeURIComponent(e)}`}>
@@ -79,6 +69,24 @@ export function SearchBar({
             </a>
           ))}
         </span>
+        <details className="syntax">
+          <summary>How searching works</summary>
+          <p>
+            Write a software name, an operator and a version to check versions: <code>xrootd&lt;5.8</code>,{" "}
+            <code>pelican&gt;=7.26</code>, <code>nginx=1.27.5</code>, <code>httpd!=2.4.62</code>. A colon matches a version
+            prefix: <code>pelican:7.26</code> is any 7.26.x.
+          </p>
+          <p>
+            Anything else (a hostname, URL, image, cluster or namespace) is matched as text. Separate terms with spaces; every
+            term must match.
+          </p>
+          <p>
+            Version searches sort endpoints into four groups: <strong>confirmed</strong> (a version the scanner is sure of
+            matches), <strong>can&rsquo;t tell</strong> (the software is there but the version is missing or doubtful),{" "}
+            <strong>not checked</strong> (never scanned, but the image or name mentions the software) and{" "}
+            <strong>missing</strong> (sources that failed to render, so nothing they deploy is listed).
+          </p>
+        </details>
       </div>
     </form>
   );
