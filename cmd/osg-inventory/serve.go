@@ -21,6 +21,9 @@ import (
 // version is reported by the MCP server; release builds set it with -ldflags "-X main.version=...".
 var version = "0.2.0"
 
+// commit is the source revision, logged at startup; builds set it with -ldflags "-X main.commit=...".
+var commit = "unknown"
+
 // newLogger logs JSON lines to w at LOG_LEVEL (debug, info, warn or error; default info).
 func newLogger(w io.Writer, getenv config.Getenv) (*slog.Logger, error) {
 	var level slog.Level
@@ -90,7 +93,7 @@ func runServe(ctx context.Context, args []string, stdout, _ io.Writer) error {
 			opts.MCP = mcp.NewHTTPHandler(reader.Get, mcp.Options{Version: version, Logger: log})
 		}
 	}
-	log.Info("serve starting", "db", env.DBPath, "listen", env.ListenAddr, "web_embedded", webui.Embedded(), "web_dir", env.WebDir)
+	log.Info("serve starting", "version", version, "commit", commit, "db", env.DBPath, "listen", env.ListenAddr, "web_embedded", webui.Embedded(), "web_dir", env.WebDir)
 	err = server.New(opts).ListenAndServe(ctx, env.ListenAddr)
 	if errors.Is(err, context.Canceled) {
 		return nil

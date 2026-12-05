@@ -1,34 +1,13 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+# The web UI (web/) has its own .gitignore for node_modules, .next and out.
 
-# dependencies
-/node_modules
-/.pnp
-.pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
-
-# testing
-/coverage
-
-# next.js
-/.next/
-/out/
-
-# production
-/build
+# make build / build-prod output, and go build ./cmd/osg-inventory at the repository root
+/bin/
+/osg-inventory
 
 # misc
 .DS_Store
 *.pem
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
+*.log
 
 # env files (can opt-in for committing if needed)
 .env*
@@ -39,17 +18,9 @@ yarn-error.log*
 # Dependency-Track API key
 /.dt.key
 
-# vercel
-.vercel
-
-# typescript
-*.tsbuildinfo
-next-env.d.ts
-
 # osg-inventory
 /data/
 /work/
-/dist/
 /.superpowers/
 
 # impeccable live-server scratch
@@ -59,5 +30,8 @@ next-env.d.ts
 /prototypes/dependency-track/.dt-admin-password*
 /prototypes/dependency-track/.cache/
 
-# web UI export embedded by `go build -tags embed_frontend` (copied from web/out)
-/internal/server/webui/dist/
+# Web UI build artifacts. The Next.js export (web/out) is staged into
+# internal/server/webui/dist before the embed_frontend build; only the
+# .keep placeholder is tracked so go:embed always finds something.
+/internal/server/webui/dist/*
+!/internal/server/webui/dist/.keep

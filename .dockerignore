@@ -1,17 +1,20 @@
 .git
-.next
-.superpowers
+.github
 .claude
-node_modules
-dist
+.superpowers
+.impeccable
+**/node_modules
+web/.next
+web/out
+web/*.tsbuildinfo
+web/next-env.d.ts
+internal/server/webui/dist
+bin
 data
-.env
 work
+.env*
+*.log
 docs
 deploy
-*.log
 # Local-only prototype files: an admin password, SBOM caches, and code the image does not use.
 prototypes
-.impeccable
-# The static-export UI is a separate project (web/) with its own dependencies.
-web

@@ -18,6 +18,11 @@ func runWorker(ctx context.Context, _ []string, stdout, _ io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The kustomize library runs git to fetch remote bases, and children inherit the
+	// environment: drop the secrets now that they are in env.
+	for _, k := range secretEnv {
+		_ = os.Unsetenv(k)
+	}
 	log := worker.NewLogger(stdout)
 	w := &worker.Worker{Env: env, Log: log, Sync: workerSync(env)}
 	log.Info("worker.start")
@@ -31,6 +36,9 @@ func runWorker(ctx context.Context, _ []string, stdout, _ io.Writer) error {
 	log.Info("worker.stop", "signal", stop)
 	return nil
 }
+
+// secretEnv lists the worker's credentials, removed from the process environment once loaded.
+var secretEnv = []string{"NRP_API_KEY", "DT_API_KEY", "BACKUP_S3_ACCESS_KEY_ID", "BACKUP_S3_SECRET_ACCESS_KEY"}
 
 // workerSync renders the GitOps repo and records its endpoints, with the same log fields as
 // the sync.done / sync.skipped events have always carried.
