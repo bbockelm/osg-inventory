@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Worker bundles built by tsup (npm run build:worker).
     "dist/**",
+    // The static-export UI is its own Next project with its own lint config.
+    "web/**",
   ]),
 ]);
 

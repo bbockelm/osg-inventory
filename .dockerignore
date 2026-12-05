@@ -13,3 +13,5 @@ deploy
 # Local-only prototype files: an admin password, SBOM caches, and code the image does not use.
 prototypes
 .impeccable
+# The static-export UI is a separate project (web/) with its own dependencies.
+web
