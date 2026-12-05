@@ -17,8 +17,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-
-	"github.com/djw8605/osg-inventory/internal/config"
 )
 
 const usage = `Usage: osg-inventory <command> [arguments]
@@ -28,6 +26,7 @@ Commands:
   serve         serve the web UI, JSON API, export and MCP over HTTP (reads the database)
   mcp           serve a database read-only as an MCP server on stdio
   seed-config   print an inventory.yaml for a GitOps checkout
+                (osg-inventory seed-config <repo> [--repo-url URL])
   auth          rotate-secret: rotate the MCP authorization server's signing secret
 `
 
@@ -80,20 +79,4 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-var errNotImplemented = errors.New("not implemented yet")
-
-func runWorker(_ context.Context, _ []string, _, _ io.Writer) error {
-	if _, err := config.LoadWorkerEnv(os.Getenv); err != nil {
-		return err
-	}
-	return errNotImplemented
-}
-
-func runSeedConfig(_ context.Context, args []string, _, _ io.Writer) error {
-	if len(args) == 0 {
-		return errUsage
-	}
-	return errNotImplemented
 }

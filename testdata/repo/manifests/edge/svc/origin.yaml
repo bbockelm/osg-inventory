@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: origin
+spec:
+  selector:
+    matchLabels:
+      app: origin
+  template:
+    metadata:
+      labels:
+        app: origin
+    spec:
+      hostNetwork: true
+      containers:
+        - name: pelican
+          image: hub.example.org/pelican/origin:v7.10.2
+          args: ["pelican", "origin", "serve"]
+          ports:
+            - containerPort: 8443
+          env:
+            - name: PELICAN_SERVER_HOSTNAME
+              value: origin.example.org
+          volumeMounts:
+            - name: tls
+              mountPath: /certs
+      volumes:
+        - name: tls
+          secret:
+            secretName: origin-tls
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: origin-cert
+spec:
+  secretName: origin-tls
+  dnsNames:
+    - origin-cert.example.org
+  issuerRef:
+    name: letsencrypt
+    kind: ClusterIssuer

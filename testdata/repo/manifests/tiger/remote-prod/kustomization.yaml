@@ -1,0 +1,4 @@
+namespace: remote-prod
+resources:
+  - sync.yaml
+  - cache-helmrelease.yaml

@@ -1,0 +1,137 @@
+{
+  "_comment": "Products the inventory reports as components in Dependency-Track. key = component name. cpe = NVD vendor:product (checked against DT's NVD mirror on 2026-11-19), so CVEs match and CPE searches find it; left out where NVD has no entry. purl = package ID template ({version}, {major}) where an advisory database (OSV/GitHub) tracks the product. images = regexes on the image repository whose tag gives the product version. aliases = other names the AI scan uses. packages = regexes on an SBOM package's ID (purl without version) that mean this product is installed as a server, not just a library of the same name.",
+  "pelican": {
+    "purl": "pkg:golang/github.com/pelicanplatform/pelican@v{version}",
+    "images": [
+      "/pelican_platform/(osdf-)?(origin|cache|director|registry)$",
+      "/pelican-ci/(osdf-)?(origin|cache|director|registry)$",
+      "/pelican_platform-osdf-cache$"
+    ]
+  },
+  "xrootd": {
+    "cpe": "xrootd:xrootd",
+    "packages": [
+      "^pkg:(rpm|deb|apk)/[^/]+/xrootd-server$"
+    ]
+  },
+  "grafana": {
+    "cpe": "grafana:grafana",
+    "purl": "pkg:golang/github.com/grafana/grafana@v{version}",
+    "images": [
+      "(^|/)grafana/grafana$"
+    ],
+    "packages": [
+      "^pkg:(rpm|deb)/[^/]+/grafana(-enterprise)?$"
+    ]
+  },
+  "nginx": {
+    "cpe": "f5:nginx",
+    "images": [
+      "(^|/)nginx$"
+    ],
+    "packages": [
+      "^pkg:(rpm|deb|apk)/[^/]+/nginx$"
+    ]
+  },
+  "traefik": {
+    "cpe": "traefik:traefik",
+    "purl": "pkg:golang/github.com/traefik/traefik/v{major}@v{version}",
+    "images": [
+      "(^|/)traefik$"
+    ],
+    "packages": [
+      "^pkg:generic/traefik$"
+    ]
+  },
+  "opensearch": {
+    "cpe": "amazon:opensearch",
+    "purl": "pkg:maven/org.opensearch/opensearch@{version}",
+    "images": [
+      "opensearchproject/opensearch$"
+    ],
+    "packages": [
+      "^pkg:maven/org\\.opensearch/opensearch$"
+    ]
+  },
+  "opensearch-dashboards": {
+    "images": [
+      "opensearchproject/opensearch-dashboards$"
+    ]
+  },
+  "elasticsearch": {
+    "cpe": "elastic:elasticsearch",
+    "purl": "pkg:maven/org.elasticsearch/elasticsearch@{version}",
+    "images": [
+      "elasticsearch/elasticsearch$"
+    ],
+    "packages": [
+      "^pkg:maven/org\\.elasticsearch/elasticsearch$"
+    ]
+  },
+  "harbor": {
+    "cpe": "linuxfoundation:harbor",
+    "purl": "pkg:golang/github.com/goharbor/harbor@v{version}",
+    "images": [
+      "goharbor/harbor-(core|portal)$"
+    ]
+  },
+  "htcondor": {
+    "cpe": "wisc:htcondor",
+    "images": [
+      "/htcondor/cm$"
+    ],
+    "packages": [
+      "^pkg:(rpm|deb)/[^/]+/condor$"
+    ]
+  },
+  "openldap": {
+    "cpe": "openldap:openldap",
+    "images": [
+      "/openldap$"
+    ],
+    "packages": [
+      "^pkg:(rpm|deb)/[^/]+/(openldap-servers|slapd)$"
+    ]
+  },
+  "prometheus": {
+    "cpe": "prometheus:prometheus",
+    "images": [
+      "(^|/)prom/prometheus$"
+    ],
+    "packages": [
+      "^pkg:generic/prometheus$"
+    ]
+  },
+  "rabbitmq": {
+    "cpe": "broadcom:rabbitmq_server",
+    "images": [
+      "/rabbitmq$"
+    ],
+    "packages": [
+      "^pkg:(rpm|deb)/[^/]+/rabbitmq-server$"
+    ]
+  },
+  "tomcat": {
+    "cpe": "apache:tomcat",
+    "packages": [
+      "^pkg:(rpm|deb)/[^/]+/tomcat\\d*$"
+    ]
+  },
+  "openjdk": {
+    "cpe": "oracle:openjdk",
+    "packages": [
+      "^pkg:generic/oracle/openjdk$"
+    ]
+  },
+  "nodejs": {
+    "cpe": "nodejs:node.js",
+    "aliases": [
+      "node",
+      "node.js"
+    ]
+  },
+  "lucene": {},
+  "sqlite": {
+    "cpe": "sqlite:sqlite"
+  }
+}

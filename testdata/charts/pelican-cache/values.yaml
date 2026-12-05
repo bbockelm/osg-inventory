@@ -1,0 +1,3 @@
+hostNetwork: false
+serverHostname: cache.example.org
+image: hub.example.org/pelican/cache:v7.10.2

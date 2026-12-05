@@ -1,0 +1,5 @@
+namespace: osg
+resources:
+  - ../base/web
+  - ingress.yaml
+  - collector.yaml
