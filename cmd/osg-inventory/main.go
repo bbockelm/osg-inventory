@@ -4,6 +4,7 @@
 //	osg-inventory serve         web UI, JSON API, export and MCP over HTTP (reads the database)
 //	osg-inventory mcp           MCP server on stdio over a database file
 //	osg-inventory seed-config   print an inventory.yaml for a GitOps checkout
+//	osg-inventory auth          manage the MCP authorization server's secrets
 //
 // Configuration comes from the environment, as documented in the README.
 package main
@@ -27,6 +28,7 @@ Commands:
   serve         serve the web UI, JSON API, export and MCP over HTTP (reads the database)
   mcp           serve a database read-only as an MCP server on stdio
   seed-config   print an inventory.yaml for a GitOps checkout
+  auth          rotate-secret: rotate the MCP authorization server's signing secret
 `
 
 // errUsage makes main print the usage and exit with status 2.
@@ -43,6 +45,7 @@ var commands = map[string]command{
 	"serve":       runServe,
 	"mcp":         runMCP,
 	"seed-config": runSeedConfig,
+	"auth":        runAuth,
 }
 
 func main() {

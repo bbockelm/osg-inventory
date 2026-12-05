@@ -54,8 +54,9 @@ func webFS(dir string, log *slog.Logger) (fs.FS, error) {
 	return os.DirFS(dir), nil
 }
 
-// serveAuthenticator guards /mcp; nil until an authenticator is wired, which leaves /mcp off.
-var serveAuthenticator func(ctx context.Context, log *slog.Logger) (server.Authenticator, func() error, error)
+// serveAuthenticator guards /mcp; when it returns a nil Authenticator, /mcp stays off.
+// Tests replace it.
+var serveAuthenticator = authenticatorFromEnv
 
 func runServe(ctx context.Context, args []string, stdout, _ io.Writer) error {
 	fl := flag.NewFlagSet("serve", flag.ContinueOnError)
