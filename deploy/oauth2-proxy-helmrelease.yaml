@@ -46,3 +46,13 @@ spec:
         scope = "openid email org.cilogon.userinfo"
         allowed_groups = ["CHANGE-ME"]
         email_domains = ["*"]
+        # MCP over HTTP (PUBLIC_URL and the rest in deployment.yaml): uncomment together with that
+        # block. MCP clients cannot log in through this proxy; the inventory checks their bearer
+        # tokens itself, and its own CILogon login enforces OIDC_ALLOWED_GROUPS. Only these exact
+        # paths skip the proxy's login: the MCP endpoint, the authorization server's endpoints
+        # and the two metadata documents. The inventory serves nothing else under them.
+        # skip_auth_routes = [
+        #   "^/mcp$",
+        #   "^/mcp/oauth2/(authorize|token|register|revoke|callback|consent)$",
+        #   "^/\\.well-known/oauth-(authorization-server|protected-resource(/mcp)?)$",
+        # ]
