@@ -19,15 +19,17 @@ Design: [`docs/superpowers/specs/2026-11-19-osg-inventory-design.md`](docs/super
 
 ## How it runs
 
-One image, two processes sharing a SQLite database:
+One Go binary, `osg-inventory`, in one image, run as two processes sharing a SQLite database:
 
 | Process | Command | Job |
 | --- | --- | --- |
-| web | `node server.js` (Next.js standalone) | The table, search and `/status`. Opens the database read-only. |
-| worker | `node dist/worker/cli.cjs` | **Sync** every 10 minutes: pull the repo, render the configured entry points (kustomize, helm, Flux hops), record endpoints. **Scan** one endpoint every 5 minutes: resolve image digests, pull and catalogue images (crane, syft), ask the model, store the result. |
+| web | `osg-inventory serve` | The table, search, `/status`, the CSV/JSON export and, when configured, MCP over HTTP. Opens the database read-only. The UI is a static export of [`web/`](web/) compiled into the binary. |
+| worker | `osg-inventory worker` | **Sync** every 10 minutes: pull the repo, render the configured entry points (kustomize, helm, Flux hops), record endpoints. **Scan** one endpoint every 5 minutes: resolve image digests, pull and catalogue images (go-containerregistry, syft), ask the model, store the result. |
 
-The worker needs `git`, `kustomize` (v5), `helm`, `syft` and `crane` on its `PATH`; the
-Docker image pins all of them.
+Kustomize, Helm, git, crane and syft are libraries inside the binary. The one outside program
+is `git`, which the kustomize library runs to fetch remote bases (`github.com/...?ref=`); the
+image includes it. The other subcommands are `mcp` (a stdio MCP server, see [MCP](#mcp)),
+`seed-config` and `auth`.
 
 ## Searching
 
@@ -56,15 +58,17 @@ What gets inventoried is set by an entry-point file (`INVENTORY_CONFIG`), normal
 Regenerate a starting point from a checkout with:
 
 ```bash
-npm run seed-config -- ~/git/tiger-osg-config > config/inventory.yaml
+go run ./cmd/osg-inventory seed-config ~/git/tiger-osg-config > config/inventory.yaml
 ```
+
+Durations take Go syntax (`90m`, `12h`) or a number of days (`7d`).
 
 Worker environment:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `INVENTORY_CONFIG` | (required) | Entry-point file |
-| `GIT_SSH_KEY_PATH` | | Deploy key for cloning the repo |
+| `GIT_SSH_KEY_PATH` | | Deploy key for cloning the repo. GitHub's host key is recorded in `~/.ssh/known_hosts` on first contact; a changed key is refused |
 | `REPO_PATH` | | Use an existing checkout instead of cloning (local development) |
 | `SYNC_INTERVAL` | `10m` | How often to check the repo |
 | `SCAN_INTERVAL` | `5m` | Time between endpoint scans |
@@ -79,29 +83,169 @@ Worker environment:
 | `DT_URL` | | Dependency-Track API server; with `DT_API_KEY`, the worker loads the inventory into it |
 | `DT_API_KEY` | | API key of a Dependency-Track team (see [the prototype's README](prototypes/dependency-track/README.md)) |
 | `DT_PUSH_INTERVAL` | `1h` | Time between pushes to Dependency-Track; only changed endpoints are sent |
+| `BACKUP_S3_URL` | | S3-compatible bucket for snapshots, path-style: `https://host/bucket[/prefix]`. Backups are off without it (see [Backups](#backups)) |
+| `BACKUP_S3_ACCESS_KEY_ID` | | Access key for that bucket (required with `BACKUP_S3_URL`) |
+| `BACKUP_S3_SECRET_ACCESS_KEY` | | Secret key for that bucket (required with `BACKUP_S3_URL`) |
+| `BACKUP_S3_REGION` | `us-east-1` | Region the requests are signed for |
+| `BACKUP_INTERVAL` | `6h` | Time between snapshots |
+
+Web (`serve`) environment:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DB_PATH` | `data/inventory.db` | The worker's SQLite file, opened read-only |
+| `LISTEN_ADDR` | `:3000` | Address to listen on |
+| `WEB_DIR` | | Directory with the UI's static export (`web/out`), for a binary built without `-tags embed_frontend`; ignored by one built with it (the image) |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (also read by `mcp`) |
+
+MCP over HTTP (`serve`; off unless `PUBLIC_URL` is set, see [MCP](#mcp)):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PUBLIC_URL` | | https origin of the site, no path (`https://inventory.example.org`). Turns on `/mcp` and makes the variables marked required below mandatory |
+| `OIDC_ISSUER` | `https://cilogon.org` | Upstream OpenID provider users sign in at |
+| `OIDC_CLIENT_ID` | (required) | The site's client at that provider; its redirect URLs must include `PUBLIC_URL/mcp/oauth2/callback` |
+| `OIDC_CLIENT_SECRET` | (required) | Its secret, or `OIDC_CLIENT_SECRET_FILE` naming a file that holds it |
+| `OIDC_SCOPES` | `openid email org.cilogon.userinfo` | Scopes requested upstream; each must be approved for the client |
+| `OIDC_ALLOWED_GROUPS` | (required) | Comma-separated groups; a user must be in one. Use fully qualified COmanage names (`CO:COU:OSG-Staff:members:active`) |
+| `OIDC_GROUPS_CLAIM` | `groups` | Claim holding the user's groups (ID token, else userinfo); CILogon's `isMemberOf` works too |
+| `OIDC_USERNAME_CLAIM` | `eppn` | Claim used as the user's name in logs; falls back to email, then sub |
+| `OIDC_ALLOWED_IDPS` | | Comma-separated identity providers (CILogon's `idp` claim, exact match); unset allows any |
+| `AUTH_DB_PATH` | `data/auth.db` | SQLite file for MCP clients, tokens and sealed signing secrets; not the inventory database |
+| `AUTH_KEK_FILE` | (required) | Comma-separated key files, 32 bytes each, raw or hex (`openssl rand -hex 32`); mode 0600, 0400 or 0440. They encrypt the signing secrets in `AUTH_DB_PATH` |
+| `AUTH_TRUSTED_PROXIES` | (required) | Addresses or CIDRs of every reverse proxy in front of the server (Traefik and oauth2-proxy), `private` for all private ranges, or `none`. Rate limits key on the client address behind them |
+| `AUTH_ACCESS_TOKEN_TTL` | `1h` | Access token lifetime |
+| `AUTH_REFRESH_TOKEN_TTL` | `7d` | Refresh token lifetime, and the longest a grant lives before the user signs in again |
+| `AUTH_CODE_TTL` | `10m` | Authorization code lifetime (at most 10m) |
+
+The container image sets `DB_PATH=/data/inventory.db`, `WORK_DIR=/data/work`,
+`AUTH_DB_PATH=/data/auth.db` and `HOME=/data/home`, so everything the processes write is on the
+`/data` volume, the SSH `known_hosts` file included.
+
+## Backups
+
+A lost database can be rebuilt from git, the registries and the model, but a full rescan takes one
+`SCAN_INTERVAL` per endpoint, and the history (when an endpoint appeared or went away) is gone. With
+`BACKUP_S3_URL` set, the worker uploads a snapshot every `BACKUP_INTERVAL`, once a sync has finished:
+
+| Object | Contents |
+| --- | --- |
+| `latest/inventory.db.gz` | The SQLite database: a consistent copy that opens on its own (no `-wal` or `-shm` file) |
+| `latest/inventory.json.gz` | The whole inventory as the JSON export gives it |
+| `latest/manifest.json` | Time, commit, schema version, and the size and SHA-256 of the two files |
+| `daily/YYYY-MM-DD/` | The same three files, from the last snapshot of that day (UTC) |
+
+Nothing deletes `daily/`: give the bucket a lifecycle rule that expires it. Put the bucket somewhere
+the inventory does not cover (not on tiger, so not Harbor's S3 either), and keep it private: a
+snapshot lists the software versions of internet-facing services. `/status` shows when the last
+snapshot was uploaded and the last error.
+
+Read the inventory while the site is down:
+
+```bash
+aws s3 cp --endpoint-url https://HOST s3://BUCKET/PREFIX/latest/inventory.json.gz - | gunzip \
+  | jq -r '.endpoints[] | "\(.address)\t\([.software[] | "\(.name) \(.version // "?")"] | join(", "))"'
+```
+
+or download `latest/inventory.db.gz`, gunzip it and point `osg-inventory mcp --db` at it.
+
+Restore: stop the worker, write the gunzipped `latest/inventory.db.gz` to `DB_PATH` (removing any
+`DB_PATH-wal` and `DB_PATH-shm` beside it), and start it again. The worker picks up where the
+snapshot left off: the next sync brings the endpoints up to date, and scans older than
+`RESCAN_AFTER` are redone.
+
+## MCP
+
+The inventory is also an MCP server with four read-only tools: `search_inventory` (the search
+box, same query language and the same three groups), `get_endpoint` (one endpoint with each
+version's evidence), `software_versions` (every version of one product and where it runs) and
+`inventory_status` (sync, render and scan health).
+
+Tool results go to whichever model the MCP client uses, and the inventory is a list of
+internet-facing software versions, so pick the client accordingly.
+
+### Local (stdio)
+
+`osg-inventory mcp` opens a database read-only. The database is `--db`, else `DB_PATH`, else
+`data/inventory.db`: the file a local worker writes, or a backup snapshot. A live database is in
+WAL mode, so SQLite creates its `-wal`/`-shm` files beside it and the directory must be writable;
+a snapshot has no such need.
+
+```bash
+make build
+claude mcp add osg-inventory -- /path/to/osg-inventory/bin/osg-inventory mcp --db /path/to/inventory.db
+```
+
+With `docker compose`, the database is in the `data` volume; run the server in the container:
+`claude mcp add osg-inventory -- docker compose -f /path/to/osg-inventory/compose.yaml exec -T web osg-inventory mcp`.
+
+### Remote (HTTP)
+
+With `PUBLIC_URL` set, `serve` also answers MCP at `PUBLIC_URL/mcp` and is the OAuth 2.1
+authorization server for it (metadata discovery, dynamic client registration, PKCE). Users sign
+in through CILogon (`OIDC_*`) and must be in one of `OIDC_ALLOWED_GROUPS`; the check is repeated
+on every request and refresh, so removing someone from the group ends their access within
+`AUTH_REFRESH_TOKEN_TTL`. The authorization server's endpoints are under `/mcp/oauth2/`
+(oauth2-proxy owns `/oauth2/`), and `PUBLIC_URL/mcp/oauth2/callback` must be a redirect URL of
+the CILogon client. `AUTH_KEK_FILE` and `AUTH_TRUSTED_PROXIES` are required once `PUBLIC_URL` is
+set: `serve` refuses to start without them.
+
+```bash
+claude mcp add --transport http osg-inventory https://HOST/mcp
+```
+
+The client opens a browser for the CILogon login and a consent page, then keeps a refresh token.
+
+Never set `OIDC_ALLOWED_GROUPS` to a group every CILogon account can join. Behind oauth2-proxy,
+`/mcp`, the `/mcp/oauth2/` endpoints and the metadata documents must skip the proxy's login
+(anchored `skip_auth_routes` in
+[`deploy/oauth2-proxy-helmrelease.yaml`](deploy/oauth2-proxy-helmrelease.yaml)): the inventory
+checks those requests itself.
+
+Rotate the token-signing secret (tokens signed with the previous one stay valid until they
+expire), then restart `serve`:
+
+```bash
+osg-inventory auth rotate-secret      # same environment as serve
+kubectl -n NAMESPACE exec deploy/osg-inventory -c web -- osg-inventory auth rotate-secret
+```
 
 ## Local development
 
-```bash
-brew install kustomize syft crane helm
-npm install
-npm test
-```
-
-Sync a local checkout without scanning:
+Go (the version in `go.mod`) and, for the UI, Node.js 24. `make help` lists the targets.
 
 ```bash
-REPO_PATH=~/git/tiger-osg-config INVENTORY_CONFIG=config/inventory.yaml npm run worker
+make build test lint            # bin/osg-inventory (no UI), go test -race, gofmt/vet/golangci-lint/eslint
 ```
 
-Then, in another terminal:
+Sync a local checkout into `data/inventory.db` without scanning:
 
 ```bash
-npm run dev
+make dev-worker REPO_PATH=~/git/tiger-osg-config
 ```
 
-Add `NRP_API_KEY` and `NRP_MODEL` to the worker's environment to turn scanning on. Set
-`INTEGRATION=1` to also run the crane/syft integration test, which needs network access.
+Then, in two more terminals, the API and the UI with hot reload on http://localhost:3000:
+
+```bash
+make dev                        # osg-inventory serve on :8080 (serve's default :3000 is next dev's)
+make frontend-install dev-frontend   # next dev, forwarding /api and /export to :8080
+```
+
+`next dev` forwards to `OSG_INVENTORY_BACKEND` (default `http://localhost:8080`). Add `NRP_API_KEY`
+and `NRP_MODEL` to the worker's environment to turn scanning on.
+
+One binary with the UI inside, as the image ships it:
+
+```bash
+make build-prod                 # web/out -> internal/server/webui/dist, go build -tags embed_frontend
+bin/osg-inventory serve         # everything on :3000
+```
+
+`internal/server/webui/dist` holds only `.keep` in git; `make clean-frontend` restores that.
+A binary built with the tag but without the export compiles and serves no UI, so
+`make test-embedded` (CI runs [`.github/scripts/embedded-assets-tests.sh`](.github/scripts/embedded-assets-tests.sh))
+checks that the pages and `_next/static` assets are served from the embedded copy. In `web/`,
+`npm run mock` serves the export with canned API responses (see `web/scripts/mock-server.mjs`).
 
 ## Run locally with Docker
 
@@ -125,8 +269,7 @@ The worker inventories `../tiger-osg-config` by default. Point it somewhere else
 `WEB_PORT`. The entry points come from `./config/inventory.yaml`, mounted live, so edits
 there apply on the worker's next sync.
 
-Run the test suite inside a container (same kustomize, helm, syft and crane versions
-as production):
+Run the test suite inside a container (Go tests, plus lint, type check and build of the UI):
 
 ```bash
 docker compose --profile test run --rm test
@@ -147,17 +290,23 @@ software versions of internet-facing services, so it must never ship open to eve
 CILogon account. [`deploy/sealed-secrets.README.md`](deploy/sealed-secrets.README.md)
 lists the secrets to create. [`deploy/networkpolicy.yaml`](deploy/networkpolicy.yaml) fits a
 namespace that denies all traffic by default, as osgdev does: only the login proxy may reach the
-pod, and the worker may reach public addresses on ports 22 and 443 (GitHub, the NRP LLM API,
-registries, chart repositories), plus OSG's Harbor and its S3 storage, which run on tiger itself.
+pod, and the pod may reach public addresses on ports 22 and 443 (GitHub, the NRP LLM API,
+registries, chart repositories, CILogon), plus OSG's Harbor and its S3 storage, which run on tiger
+itself. MCP over HTTP is commented out in `deployment.yaml` and `oauth2-proxy-helmrelease.yaml`;
+turn both on together.
 These manifests run in tiger's `osgdev` namespace at https://osg-inventory.osgdev.chtc.io
 (tiger-osg-config, `manifests/development/osg-inventory/`).
 
+The image runs as uid/gid 1000, which owns the files of volumes written by earlier releases, so a
+new release takes over the existing volume and database in place.
+
 ### Container image
 
-[`.github/workflows/container.yml`](.github/workflows/container.yml) lints, type-checks and runs
-the test suite (in the image's `test` target, with the pinned CLI tools), then publishes a
-linux/amd64 image to `ghcr.io/djw8605/osg-inventory`. The package is public, so tiger
-pulls it without a pull secret.
+[`.github/workflows/container.yml`](.github/workflows/container.yml) vets, lints and race-tests the
+Go code, lints, type-checks and builds the UI, runs the test suite in the image's `test` target,
+then publishes a linux/amd64 image to `ghcr.io/djw8605/osg-inventory`. The package is public, so
+tiger pulls it without a pull secret. The image is Alpine with the binary, CA certificates, tzdata
+and git.
 
 | Push | Tags |
 |---|---|

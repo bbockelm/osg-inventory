@@ -10,7 +10,7 @@ const backend = (process.env.OSG_INVENTORY_BACKEND ?? "http://localhost:8080").r
 const nextConfig: NextConfig = {
   ...(process.env.NODE_ENV === "production" ? { output: "export" as const } : {}),
   turbopack: {
-    // web/ is its own project; the TypeScript app at the repository root has a separate lockfile.
+    // web/ is its own npm project inside the Go repository.
     root: path.dirname(fileURLToPath(import.meta.url)),
     rules: {
       "*.css": {

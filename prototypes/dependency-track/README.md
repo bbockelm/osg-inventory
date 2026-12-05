@@ -11,6 +11,10 @@ npx tsx prototypes/dependency-track/configure.ts --webhook http://alert-sink:900
 npx tsx prototypes/dependency-track/push.ts --max-images 10
 ```
 
+`push.ts` imports the TypeScript worker's `src/worker/dtrack/bom.ts`, which the Go port removed: run it
+from a checkout of release 0.2.0 (`git worktree add ../osg-inventory-0.2.0 v0.2.0`, then `npm install`
+there). The worker itself now does the push (`DT_URL`, `DT_API_KEY`; step 5 under the deployment below).
+
 - UI: http://localhost:8081, user `admin`. The first script to log in replaces the default `admin/admin`
   with a random password and saves it in `prototypes/dependency-track/.dt-admin-password` (git-ignored).
   Any other instance (`--dt URL`) gets its own file, `.dt-admin-password-<host>-<port>`, so working
@@ -38,7 +42,7 @@ npx tsx prototypes/dependency-track/push.ts --max-images 10
 | AI summary | project description (clipped to DT's 255 characters) and an `osg/summary` property |
 | hosts, ports, image, source, scan details | project properties in group `osg` |
 | image contents | syft CycloneDX SBOM of the image pinned to its digest, file entries removed |
-| the products an endpoint runs | one component per product in group `osg-inventory`, with the version that matters, a CPE and package ID from [products.json](../../src/worker/dtrack/products.json), and `osg:source` saying where the version came from: the AI scan, a server package syft found (`xrootd-server`, the nginx package, the traefik binary), or the image tag |
+| the products an endpoint runs | one component per product in group `osg-inventory`, with the version that matters, a CPE and package ID from [products.json](../../internal/dtrack/products.json), and `osg:source` saying where the version came from: the AI scan, a server package syft found (`xrootd-server`, the nginx package, the traefik binary), or the image tag |
 
 ### Image history
 
@@ -147,7 +151,7 @@ Where a product's version comes from, best first:
 
 Still missing: endpoints whose version none of these can tell, such as `ospool-grafana:25-release`.
 They have no product row, and DT has no way to show "not checked"; the inventory app does. Adding a
-product to [products.json](../../src/worker/dtrack/products.json) (CPE checked against NVD) is how coverage grows.
+product to [products.json](../../internal/dtrack/products.json) (CPE checked against NVD) is how coverage grows.
 
 Fixed along the way: which images get an SBOM is chosen per run, and the chosen set moves as scans
 finish. A cached SBOM is now always used, so an endpoint never loses its packages on a later run.
