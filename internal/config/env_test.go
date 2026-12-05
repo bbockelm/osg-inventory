@@ -192,4 +192,12 @@ func TestServeEnv(t *testing.T) {
 	if got := LoadServeEnv(MapEnv(map[string]string{"DB_PATH": "/x.db"})).DBPath; got != "/x.db" {
 		t.Errorf("DB path %q", got)
 	}
+	def := LoadServeEnv(MapEnv(map[string]string{"LISTEN_ADDR": "  ", "WEB_DIR": ""}))
+	if def.ListenAddr != DefaultListenAddr || def.WebDir != "" {
+		t.Errorf("defaults: %+v", def)
+	}
+	set := LoadServeEnv(MapEnv(map[string]string{"LISTEN_ADDR": "127.0.0.1:8080", "WEB_DIR": " /srv/web "}))
+	if set.ListenAddr != "127.0.0.1:8080" || set.WebDir != "/srv/web" {
+		t.Errorf("set: %+v", set)
+	}
 }

@@ -234,11 +234,23 @@ func normalizeHost(scheme, hostport string) string {
 // authentication layer read their own settings; this holds what is shared with the worker.
 type ServeEnv struct {
 	DBPath string
+	// ListenAddr is LISTEN_ADDR, default ":3000".
+	ListenAddr string
+	// WebDir is WEB_DIR: a directory holding the web UI's static export, served when the binary
+	// does not embed one. Empty when unset.
+	WebDir string
 }
+
+// DefaultListenAddr is where the web server listens when LISTEN_ADDR is unset.
+const DefaultListenAddr = ":3000"
 
 // LoadServeEnv reads the web server's environment variables.
 func LoadServeEnv(getenv Getenv) ServeEnv {
-	return ServeEnv{DBPath: DBPath(getenv)}
+	return ServeEnv{
+		DBPath:     DBPath(getenv),
+		ListenAddr: strings.TrimSpace(orDefault(opt(getenv, "LISTEN_ADDR"), DefaultListenAddr)),
+		WebDir:     strings.TrimSpace(opt(getenv, "WEB_DIR")),
+	}
 }
 
 // DBPath is DB_PATH, or DefaultDBPath when it is unset or blank.

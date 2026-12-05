@@ -236,7 +236,7 @@ func OpenReadOnly(ctx context.Context, path string) (*DB, error) {
 		}
 		return nil, fmt.Errorf("open database %s: %w", abs, err)
 	}
-	h, err := sql.Open("sqlite", dsn(abs, "mode=ro&_pragma=busy_timeout(5000)"))
+	h, err := sql.Open("sqlite", dsn(abs, "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"))
 	if err != nil {
 		return nil, fmt.Errorf("open database %s: %w", abs, err)
 	}

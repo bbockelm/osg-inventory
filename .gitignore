@@ -58,3 +58,6 @@ next-env.d.ts
 # Dependency-Track prototype: local credentials and SBOM cache
 /prototypes/dependency-track/.dt-admin-password*
 /prototypes/dependency-track/.cache/
+
+# web UI export embedded by `go build -tags embed_frontend` (copied from web/out)
+/internal/server/webui/dist/

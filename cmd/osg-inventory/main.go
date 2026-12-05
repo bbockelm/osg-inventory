@@ -32,6 +32,9 @@ Commands:
 // errUsage makes main print the usage and exit with status 2.
 var errUsage = errors.New("usage")
 
+// errBadArgs makes main exit with status 2 after the subcommand printed its own usage.
+var errBadArgs = errors.New("bad arguments")
+
 // command runs a subcommand with its arguments.
 type command func(ctx context.Context, args []string, stdout, stderr io.Writer) error
 
@@ -63,6 +66,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err := cmd(ctx, args[1:], stdout, stderr); err != nil {
+		if errors.Is(err, errBadArgs) {
+			return 2
+		}
 		if errors.Is(err, errUsage) {
 			_, _ = fmt.Fprint(stderr, usage)
 			return 2
@@ -79,16 +85,6 @@ func runWorker(_ context.Context, _ []string, _, _ io.Writer) error {
 	if _, err := config.LoadWorkerEnv(os.Getenv); err != nil {
 		return err
 	}
-	return errNotImplemented
-}
-
-func runServe(_ context.Context, _ []string, _, _ io.Writer) error {
-	_ = config.LoadServeEnv(os.Getenv)
-	return errNotImplemented
-}
-
-func runMCP(_ context.Context, _ []string, _, _ io.Writer) error {
-	_ = config.DBPath(os.Getenv)
 	return errNotImplemented
 }
 

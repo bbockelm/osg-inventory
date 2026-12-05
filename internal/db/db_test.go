@@ -164,6 +164,11 @@ func TestOpenFileModes(t *testing.T) {
 	if err := ro.SetState(ctx, "a", "c"); err == nil {
 		t.Error("a read-only DB accepted a write")
 	}
+	var queryOnly int
+	ok(t, ro.SQL().QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly))
+	if queryOnly != 1 {
+		t.Errorf("read-only query_only = %d", queryOnly)
+	}
 	ok(t, d.Close())
 
 	r := NewReader(filepath.Join(t.TempDir(), "missing.db"))
