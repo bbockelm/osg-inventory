@@ -647,7 +647,7 @@ and git.
 |---|---|
 | GitHub Release `vX.Y.Z` published | `X.Y.Z`, `X.Y`, `latest` (linux/amd64 and linux/arm64) |
 | GitHub prerelease `vX.Y.Z-rc.N` published | `X.Y.Z-rc.N` only |
-| push to `main` | `main`, `sha-<short>` |
+| push to `main` | `main`, `main-<UTC YYYYMMDDHHmmss>` (for Flux image automation), `sha-<short>` |
 | pull request | built and tested, not published |
 
 ### Releases
