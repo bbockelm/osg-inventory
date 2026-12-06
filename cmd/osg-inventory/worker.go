@@ -7,6 +7,7 @@ import (
 
 	"github.com/djw8605/osg-inventory/internal/config"
 	"github.com/djw8605/osg-inventory/internal/db"
+	"github.com/djw8605/osg-inventory/internal/model"
 	"github.com/djw8605/osg-inventory/internal/observe"
 	"github.com/djw8605/osg-inventory/internal/sync"
 	"github.com/djw8605/osg-inventory/internal/worker"
@@ -51,9 +52,27 @@ func workerSync(env config.WorkerEnv) worker.SyncFunc {
 	deps := sync.NewDeps(env)
 	return func(ctx context.Context, d *db.DB) (worker.SyncResult, error) {
 		r, err := sync.Run(ctx, d, deps)
-		return worker.SyncResult{Skipped: r.Skipped, Fields: []any{
+		fields := []any{
 			"skipped", r.Skipped, "commit", r.Commit,
 			"endpoints", r.Endpoints, "errors", r.Errors, "removed", r.Removed,
-		}}, err
+		}
+		if len(r.Repos) > 0 {
+			fields = append(fields, "repos", repoSummary(r.Repos))
+		}
+		return worker.SyncResult{Skipped: r.Skipped, Fields: fields}, err
 	}
+}
+
+// repoSummary is the repositories of a multi-repository sync for the log: "name@commit" each,
+// or "name: error" for one that could not be synced.
+func repoSummary(repos []model.RepoState) []string {
+	out := make([]string, len(repos))
+	for i, r := range repos {
+		if r.Error != "" {
+			out[i] = r.Name + ": " + r.Error
+		} else {
+			out[i] = r.Name + "@" + r.Commit
+		}
+	}
+	return out
 }

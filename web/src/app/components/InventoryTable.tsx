@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useState, type MouseEvent } from "react";
 import { isExternal } from "@/lib/endpoint";
-import type { EndpointView } from "@/lib/types";
+import type { EndpointView, RepoState } from "@/lib/types";
 import { OriginBadge } from "./Badges";
 import { imageParts, shortDigest, splitImage } from "@/lib/format";
 import { doubtReason } from "@/lib/triage";
@@ -58,6 +58,7 @@ export function InventoryTable({
   hits = [],
   repoUrl,
   commitSha,
+  repos,
   now,
   label,
   reasonFor,
@@ -68,6 +69,8 @@ export function InventoryTable({
   reasonFor?: string;
   repoUrl?: string;
   commitSha?: string;
+  /** The repositories of a multi-repository inventory. */
+  repos?: RepoState[];
   now: string;
   label: string;
 }) {
@@ -197,6 +200,7 @@ export function InventoryTable({
                   </td>
                   <td className="col-where where">
                     {ep.cluster} <span className="ns">/ {ep.namespace}</span>
+                    {ep.repo && <span className="repo">{ep.repo}</span>}
                   </td>
                   <td className="col-image">
                     <ImageCell ep={ep} />
@@ -209,6 +213,7 @@ export function InventoryTable({
                         ep={ep}
                         repoUrl={repoUrl}
                         commitSha={commitSha}
+                        repos={repos}
                         now={now}
                       />
                     </td>

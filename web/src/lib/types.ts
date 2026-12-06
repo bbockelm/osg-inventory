@@ -15,6 +15,8 @@ export interface RootSummary {
   origin: RootOrigin;
   parent?: string;
   status: "ok" | "failed";
+  /** The repository of a multi-repository inventory the root is in. */
+  repo?: string;
 }
 
 export interface RenderError {
@@ -24,6 +26,29 @@ export interface RenderError {
   stage: "kustomize" | "helm" | "hop";
   object?: string;
   message: string;
+  /** The repository of a multi-repository inventory the source is in. */
+  repo?: string;
+}
+
+/** An include of a repository: another repository's directory grafted in before rendering. */
+export interface IncludeState {
+  url: string;
+  branch: string;
+  fromPath?: string;
+  toPath: string;
+  commit?: string;
+}
+
+/** One repository of a multi-repository inventory, at a sync. */
+export interface RepoState {
+  name: string;
+  url: string;
+  branch: string;
+  /** The commit its endpoints come from (absent when it was never fetched). */
+  commit?: string;
+  /** Why the latest sync could not fetch or render it: its endpoints are kept as they were. */
+  error?: string;
+  includes?: IncludeState[];
 }
 
 export type EndpointType = "http" | "tcp" | "loadbalancer" | "host";
@@ -104,6 +129,8 @@ export interface EndpointRecord {
   contextHash: string;
   /** Root paths this endpoint was reached through; a failure of any of them keeps it. */
   rootChain?: string[];
+  /** The repository of a multi-repository inventory it comes from; sourcePath is relative to it. */
+  repo?: string;
 }
 
 /** Where an endpoint comes from: the GitOps repository, or a service observed elsewhere. */
@@ -158,6 +185,7 @@ export interface InventoryParams {
   namespace?: string;
   type?: string;
   origin?: string;
+  repo?: string;
 }
 
 export interface InventoryHeader {
@@ -170,6 +198,8 @@ export interface InventoryHeader {
   notScannable: number;
   renderErrors: number;
   repoUrl?: string;
+  /** The repositories of a multi-repository inventory; commitSha is then a fingerprint, not a commit. */
+  repos?: RepoState[];
   scanDisabled: string | null;
 }
 
@@ -188,7 +218,16 @@ export interface InventoryResult {
   notChecked: EndpointView[];
   /** Sources that failed to render in the latest sync: their endpoints are not in the inventory. */
   missing: RenderError[];
-  facets: { clusters: string[]; namespaces: string[]; types: string[]; software: string[] };
+  facets: Facets;
+}
+
+export interface Facets {
+  clusters: string[];
+  namespaces: string[];
+  types: string[];
+  software: string[];
+  /** Present for a multi-repository inventory. */
+  repos?: string[];
 }
 
 export interface SyncRunView {
@@ -200,6 +239,8 @@ export interface SyncRunView {
   rootsOk: number;
   rootsFailed: number;
   error: string | null;
+  /** A multi-repository sync's repositories; commitSha is then a fingerprint. */
+  repos?: RepoState[];
 }
 
 export interface StatusView {
@@ -237,6 +278,9 @@ export interface ChangeEvent {
   namespace?: string;
   syncRunId?: number;
   commit?: string;
+  /** The repository of a multi-repository inventory the endpoint comes from; commit is its commit. */
+  repo?: string;
+  repoUrl?: string;
   scanId?: number;
   sourceRef?: string;
   container?: string;

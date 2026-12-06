@@ -16,3 +16,5 @@ configMapGenerator:
   - name: osg-inventory-config
     files:
       - inventory.yaml=../config/inventory.yaml
+      # With GIT_KNOWN_HOSTS=/config/known_hosts (deployment.yaml):
+      # - known_hosts

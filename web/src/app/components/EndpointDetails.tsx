@@ -1,10 +1,11 @@
 import { formatAgo, shortDigest } from "@/lib/format";
 import { githubTreeUrl } from "@/lib/github";
+import { sourceRepo } from "@/lib/repos";
 import Link from "next/link";
 import { Fragment } from "react";
 import { isExternal } from "@/lib/endpoint";
 import { observeSourceLabel } from "@/lib/labels";
-import type { Component, ContainerInfo, EndpointView } from "@/lib/types";
+import type { Component, ContainerInfo, EndpointView, RepoState } from "@/lib/types";
 import { OriginBadge } from "./Badges";
 import { EndpointActivity } from "./EndpointActivity";
 import { Host } from "./Host";
@@ -271,15 +272,19 @@ function Reported({ ep, now }: { ep: EndpointView; now: string }) {
 
 export function EndpointDetails({
   ep,
-  repoUrl,
-  commitSha,
+  repoUrl: singleRepoUrl,
+  commitSha: singleCommitSha,
+  repos,
   now,
 }: {
   ep: EndpointView;
   repoUrl?: string;
   commitSha?: string;
+  /** The repositories of a multi-repository inventory. */
+  repos?: RepoState[];
   now: string;
 }) {
+  const { repoUrl, commitSha } = sourceRepo(ep, singleRepoUrl, singleCommitSha, repos);
   const sourcePath = ep.sourcePath.startsWith("helmrelease:") ? ep.rootParent : ep.sourcePath;
   const link = repoUrl && commitSha && sourcePath ? githubTreeUrl(repoUrl, commitSha, sourcePath) : null;
   const ports = ep.detail.ports.map((p) => `${p.port}/${p.protocol}${p.name ? ` ${p.name}` : ""}`).join(", ");
@@ -357,6 +362,12 @@ export function EndpointDetails({
             <dd className="mono">
               {ep.sourceKind}/{ep.sourceName}
             </dd>
+            {ep.repo && (
+              <>
+                <dt>Repository</dt>
+                <dd className="mono">{ep.repo}</dd>
+              </>
+            )}
             <dt>Source</dt>
             <dd className="mono">{link ? <a href={link}>{ep.sourcePath}</a> : ep.sourcePath}</dd>
             <dt>Found via</dt>

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/djw8605/osg-inventory/internal/jscompat"
@@ -49,6 +50,10 @@ type Deps struct {
 	KustomizeBuild func(ctx context.Context, relPath string) ([]*manifest.Map, error)
 	// RenderHelmRelease renders one HelmRelease.
 	RenderHelmRelease func(ctx context.Context, hr *manifest.Map, hc HelmContext) (HelmResult, error)
+	// InventoriedRepos are the other repositories of a multi-repository inventory. A Flux
+	// Kustomization whose source is one of them is left to that repository's own entry points:
+	// it is not followed, and not reported as a hop error.
+	InventoriedRepos []string
 }
 
 // Result is everything a render of the repository produced.
@@ -292,7 +297,9 @@ func (r *renderer) hop(item queueItem, loc Located, located []Located) (queueIte
 	if gitRepo != nil {
 		url := manifest.Path(gitRepo.Obj, "spec", "url")
 		if manifest.Truthy(url) && !SameRepo(manifest.JSString(url), r.cfg.Repo.URL) {
-			r.addError(w, model.StageHop, "not followed: "+manifest.JSString(url))
+			if !slices.ContainsFunc(r.deps.InventoriedRepos, func(u string) bool { return SameRepo(u, manifest.JSString(url)) }) {
+				r.addError(w, model.StageHop, "not followed: "+manifest.JSString(url))
+			}
 			return queueItem{}, false
 		}
 	}

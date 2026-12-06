@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { getJson, type Loaded } from "@/lib/api";
 import { formatAgo } from "@/lib/format";
-import type { RenderError, StatusView } from "@/lib/types";
+import { githubCommitUrl } from "@/lib/github";
+import type { RenderError, RepoState, StatusView, SyncRunView } from "@/lib/types";
 import { SourceHealth } from "./SourceHealth";
 
 const STAGE_TITLE: Record<RenderError["stage"], string> = {
@@ -13,6 +14,30 @@ const STAGE_TITLE: Record<RenderError["stage"], string> = {
 };
 
 const QUEUE_REASON = { never: "never scanned", changed: "manifests or image changed", stale: "due for refresh" };
+
+/** The commit cell of a sync run: the commit, or each repository's commit in a multi-repository sync. */
+function RunCommits({ run }: { run: SyncRunView }) {
+  if (!run.repos || run.repos.length === 0) return <td className="mono">{run.commitSha.slice(0, 12)}</td>;
+  return (
+    <td className="mono">
+      {run.repos.map((r: RepoState) => {
+        const link = r.commit ? githubCommitUrl(r.url, r.commit) : null;
+        return (
+          <div key={r.name} className={r.error ? "warn" : undefined} title={r.error}>
+            {r.name}{" "}
+            {r.commit ? link ? <a href={link}>{r.commit.slice(0, 12)}</a> : r.commit.slice(0, 12) : "not synced"}
+            {r.includes?.map((inc) => (
+              <div key={`${inc.url} ${inc.toPath}`} className="sub">
+                + {inc.toPath} from {inc.url.replace(/^https?:\/\//, "")} {inc.commit ? inc.commit.slice(0, 12) : ""}
+              </div>
+            ))}
+            {r.error && <div className="sub">{r.error}</div>}
+          </div>
+        );
+      })}
+    </td>
+  );
+}
 
 /** The worker's health, fetched from /api/status. */
 export function Status() {
@@ -89,6 +114,7 @@ function StatusBody({ st, now }: { st: StatusView; now: string }) {
                         {e.cluster} <span className="ns">/ {e.namespace}</span>
                       </td>
                       <td className="mono">
+                        {e.repo && <div className="sub">{e.repo}</div>}
                         {e.path}
                         {e.object && <div className="sub">{e.object}</div>}
                       </td>
@@ -160,7 +186,7 @@ function StatusBody({ st, now }: { st: StatusView; now: string }) {
             <tbody>
               {st.syncRuns.map((r) => (
                 <tr key={r.id}>
-                  <td className="mono">{r.commitSha.slice(0, 12)}</td>
+                  <RunCommits run={r} />
                   <td>{formatAgo(r.startedAt, now)}</td>
                   <td className={r.status === "ok" ? undefined : "warn"}>{r.error ? `${r.status}: ${r.error}` : r.status}</td>
                   <td>{r.rootsOk}</td>
@@ -180,8 +206,11 @@ function StatusBody({ st, now }: { st: StatusView; now: string }) {
       {failedRoots.length > 0 && (
         <ul className="missing">
           {failedRoots.map((r) => (
-            <li key={`${r.cluster}/${r.namespace}/${r.path}`}>
-              <span className="mono">{r.path}</span>{" "}
+            <li key={`${r.repo ?? ""}/${r.cluster}/${r.namespace}/${r.path}`}>
+              <span className="mono">
+                {r.repo && `${r.repo}: `}
+                {r.path}
+              </span>{" "}
               <span className="quiet">
                 {r.cluster} / {r.namespace}, {r.origin === "entrypoint" ? "entry point" : `${r.origin} from ${r.parent ?? "?"}`}
               </span>

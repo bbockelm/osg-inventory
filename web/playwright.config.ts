@@ -1,16 +1,17 @@
 import path from "node:path";
 import { defineConfig } from "@playwright/test";
 
-// Browser tests of the UI the binary embeds; `make e2e` builds everything and runs them. Three
+// Browser tests of the UI the binary embeds; `make e2e` builds everything and runs them. Four
 // servers, one per database:
 //   full    every page has data (fixturedb)
 //   bare    only a GitOps sync (fixturedb -bare): Topology, observations, end of life and live checks off
+//   repos   a multi-repository inventory (fixturedb -repos)
 //   nodata  no database file: the API answers 503
 //
 // E2E_BIN      the osg-inventory binary, built with the UI embedded (make build-prod)
-// E2E_DATA     directory holding full.db and bare.db
+// E2E_DATA     directory holding full.db, bare.db and repos.db
 // E2E_SHOTS    where the full-page screenshots go
-// E2E_PORT     first of the three ports the servers listen on (127.0.0.1)
+// E2E_PORT     first of the four ports the servers listen on (127.0.0.1)
 const bin = path.resolve(process.env.E2E_BIN ?? "../bin/osg-inventory");
 const data = path.resolve(process.env.E2E_DATA ?? "../data/e2e");
 const port = Number(process.env.E2E_PORT ?? 18181);
@@ -18,6 +19,7 @@ const port = Number(process.env.E2E_PORT ?? 18181);
 const servers = [
   { name: "full", db: path.join(data, "full.db") },
   { name: "bare", db: path.join(data, "bare.db") },
+  { name: "repos", db: path.join(data, "repos.db") },
   // Never created: serve opens the database read-only, so the file stays missing.
   { name: "nodata", db: path.join(data, "missing.db") },
 ].map((s, i) => ({ ...s, url: `http://127.0.0.1:${port + i}` }));

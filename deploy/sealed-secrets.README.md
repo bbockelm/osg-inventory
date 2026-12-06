@@ -15,6 +15,25 @@ kubectl create secret generic osg-inventory-deploy-key --namespace NAMESPACE --d
   | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-deploy-key.sealed.yaml
 ```
 
+### Several repositories
+
+For an inventory of several repositories (README, "Several repositories"), add a read-only deploy
+key to each repository and put them in one secret, one file per repository, matching each
+repository's `sshKeyPath` (`/secrets/git/<name>/identity` with the volume below):
+
+```bash
+for name in tiger-osg-config path-facility-config; do
+  ssh-keygen -t ed25519 -N '' -C "osg-inventory $name" -f "deploy-key-$name"
+done
+kubectl create secret generic osg-inventory-deploy-key --namespace NAMESPACE --dry-run=client \
+  --from-file=tiger-osg-config=deploy-key-tiger-osg-config \
+  --from-file=path-facility-config=deploy-key-path-facility-config -o json \
+  | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-deploy-key.sealed.yaml
+```
+
+and mount it with `items` (`key: tiger-osg-config`, `path: tiger-osg-config/identity`, ...).
+Includes are fetched over HTTPS without a key.
+
 ## NRP LLM token
 
 Create a token at https://nrp.ai (LLM API access must be enabled for your namespace).
@@ -79,7 +98,8 @@ To replace it, add a second key (`kek-new`) to the secret, list both files in `A
 osgdev denies all pod traffic unless a policy allows it, so [`networkpolicy.yaml`](networkpolicy.yaml)
 opens what the pod needs: SSH (22) and HTTPS (443) to public IPv4 addresses, plus DNS. That covers:
 
-- `github.com:22` (git over SSH)
+- `github.com:22` (git over SSH), and `github.com:443` for the includes of a multi-repository
+  inventory
 - `ellm.nrp-nautilus.io:443` (NRP LLM API)
 - the container registries the inventoried images live in (hub.opensciencegrid.org,
   docker.io, quay.io, ghcr.io, docker.elastic.co, registry.developers.crunchydata.com, ...)

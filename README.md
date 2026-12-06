@@ -42,6 +42,8 @@ Type into the search box:
   software with a version condition. Operators: `= != < <= > >= :`.
 - `origin:external` or `origin:gitops`: only [external endpoints](#external-endpoints), or only
   those from the GitOps repository (`htcondor-ce<25 origin:external`).
+- `repo:<name>`: only the endpoints of one repository of a
+  [multi-repository inventory](#several-repositories).
 - `eol:yes`, `eol:approaching`, `eol:unknown` (also `eol:supported`, `eol:distro-supported`):
   endpoints with an [end-of-life](#end-of-life) evaluation of that status (an image's OS, a
   component, an external host's OS).
@@ -69,6 +71,85 @@ Regenerate a starting point from a checkout with:
 go run ./cmd/osg-inventory seed-config ~/git/tiger-osg-config > config/inventory.yaml
 ```
 
+### Several repositories
+
+One inventory can cover several GitOps repositories. List them under `repos` instead of
+`repo`, `entrypoints` and `kubeconfigs` (mixing the two forms is an error):
+
+```yaml
+repos:
+  - name: tiger-osg-config          # lowercase letters, digits, dashes; unique
+    url: ssh://git@github.com/opensciencegrid/tiger-osg-config.git
+    branch: master                  # default master
+    sshKeyPath: /secrets/git/tiger-osg-config/identity   # default GIT_SSH_KEY_PATH
+    entrypoints:
+      - { cluster: tiger, namespace: osg, path: manifests/tiger/osg }
+    kubeconfigs: { nautilus-kubeconfig: nautilus }
+  - name: path-facility-config
+    url: ssh://git@github.com/CHTC/path-facility-config.git
+    branch: main
+    sshKeyPath: /secrets/git/path-facility-config/identity
+    entrypoints:
+      - { cluster: path-fiu, namespace: flux-system, path: clusters/fiu }
+    includes:                       # as the include list of a Flux GitRepository
+      - url: https://github.com/opensciencegrid/osg-k8s-cvmfs.git
+        branch: main                # default master
+        fromPath: cvmfs-daemonset   # default: the repository's root
+        toPath: manifests/base/cvmfs-daemonset
+helmRepositories: [...]             # shared by all repositories
+```
+
+- Each repository is cloned into `$WORK_DIR/repos/<name>` with its own deploy key, and rendered
+  with its own entry points and `kubeconfigs`. A sync renders all of them and records their
+  endpoints in one run, so an endpoint that vanished from its repository is removed and one that
+  moved between repositories is removed from one and added to the other.
+- Endpoint keys start with the repository name (`tiger-osg-config/tiger/osg/Ingress/web/host`);
+  `sourcePath` stays relative to the repository, and each endpoint has a `repo` field in the API,
+  the exports (a `repo` column at the end of the CSV) and the MCP tools. The search takes
+  `repo:<name>` (only in this form: in the single-repository form `repo:x` is a software term as
+  before), `GET /api/inventory` and `/export` take `repo=`, and the UI has a Repository filter.
+- Switching an existing database from the single-repository form to this one re-keys every
+  endpoint: the old endpoints are removed and the new ones added (with `added` events). A
+  repository that cannot be fetched on that first sync is not kept, as it has no endpoints under
+  the new keys yet; its endpoints appear once it is fetched.
+- A repository that cannot be fetched (or rendered, or one of its includes fetched) keeps its
+  endpoints, noted `stale`, with the roots and render errors it had, and the error is recorded
+  with the sync run; the other repositories are synced. A sync fails as a whole only when no
+  repository can be fetched. A repository that was fetched but could not be rendered is rendered
+  again by the next sync even when no commit changed.
+- Each run records every repository's commit (and its includes' commits): `/api/status` lists them
+  per sync run, the inventory header (`header.repos`) lists the commits the endpoints come from,
+  and change events carry the commit and URL of their endpoint's repository. A run is skipped when
+  no commit, include commit or config changed; its `commitSha` is a fingerprint of the commits,
+  not a git commit.
+- `includes` graft a directory of another repository into the checkout before rendering, as a
+  Flux GitRepository's `include` does: the `fromPath` directory replaces `toPath`. Included
+  repositories must be `https://` URLs: they are fetched without credentials into
+  `$WORK_DIR/includes`, and the repository is
+  rendered from a copy in `$WORK_DIR/render/<name>`, so the checkout itself is never modified.
+- A Flux Kustomization whose GitRepository is another repository of the inventory is not followed
+  and not reported as an error: list what it applies as entry points of that repository. One
+  whose GitRepository is outside the inventory is reported as not followed, as before.
+- Dependency-Track projects carry a `repo:<name>` tag, and project names that need the owning
+  object to be unique name its repository (`https://host (repo:cluster/ns/Kind/name)`).
+
+`seed-config` writes this form for several checkouts:
+
+```bash
+go run ./cmd/osg-inventory seed-config \
+  --repo tiger-osg-config=$HOME/git/tiger-osg-config \
+  --repo path-facility-config=$HOME/git/path-facility-config \
+  --ssh-key-dir /secrets/git > inventory.yaml
+```
+
+`--repo NAME=PATH[=URL]` takes the URL from the checkout's `origin` when it is left out, and the
+branch from `origin/HEAD` (or `--branch NAME=BRANCH`); `--ssh-key-dir DIR` writes
+`sshKeyPath: DIR/NAME/identity`. Entry points are the `manifests/<cluster>/<dir>` kustomizations
+of the known clusters, else the Flux bootstrap roots `clusters/<name>`, else the kustomizations
+under `manifests/` (except `base`) on cluster `tiger`; the includes of the repository's own Flux
+GitRepositories that follow a branch are carried over, fetched over HTTPS (one that follows a
+tag, semver range or commit is left out with a warning). Unknown options are an error.
+
 Durations take Go syntax (`90m`, `12h`) or a number of days (`7d`).
 
 Worker environment:
@@ -76,8 +157,10 @@ Worker environment:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `INVENTORY_CONFIG` | (required) | Entry-point file |
-| `GIT_SSH_KEY_PATH` | | Deploy key for cloning the repo. GitHub's host key is recorded in `~/.ssh/known_hosts` on first contact; a changed key is refused |
-| `REPO_PATH` | | Use an existing checkout instead of cloning (local development) |
+| `GIT_SSH_KEY_PATH` | | Deploy key for cloning the repo (in the multi-repository form, for repositories without `sshKeyPath`). Without `GIT_KNOWN_HOSTS`, GitHub's host key is recorded in `~/.ssh/known_hosts` on first contact; a changed key is refused |
+| `GIT_KNOWN_HOSTS` | | A known_hosts file listing the git servers' host keys (for example a mounted ConfigMap). When set, every ssh fetch (with a deploy key or through the ssh agent) checks against it only: a host it does not list is refused and the file is never written. Listing any one of a host's key types is enough (GitHub's `ssh-ed25519` line alone works): the client offers only the key types the file has for the host |
+| `REPO_PATH` | | Use an existing checkout instead of cloning (local development; single-repository form) |
+| `REPO_PATHS` | | Existing checkouts for the multi-repository form, `name=path,name=path`, used as they are (local development); the other repositories are cloned |
 | `SYNC_INTERVAL` | `10m` | How often to check the repo |
 | `SCAN_INTERVAL` | `5m` | Time between endpoint scans |
 | `RESCAN_AFTER` | `7d` | Refresh scans older than this |
@@ -178,10 +261,14 @@ The worker records what changed about each endpoint, in the same transaction as 
 A first live check or evaluation of an item records nothing, so turning a feature on does not
 flood the history.
 
-`GET /api/changes?since=&until=&endpoint=&kind=&limit=` returns the history newest first. `since`
+In the multi-repository form a sync event has the `repo` of its endpoint, with that repository's
+`commit` and `repoUrl`.
+
+`GET /api/changes?since=&until=&endpoint=&repo=&kind=&limit=` returns the history newest first. `since`
 (inclusive) and `until` (exclusive) take an RFC 3339 time, a date (`2026-12-01`) or a duration back
 from now (`7d`); `endpoint` is an exact endpoint key; `kind` may be repeated or comma-separated;
-`limit` defaults to 100 (at most 1000), and `truncated` says whether more matched. The worker deletes
+`repo` keeps events about one repository's endpoints; `limit` defaults to 100 (at most 1000), and
+`truncated` says whether more matched. The worker deletes
 events older than `EVENT_RETENTION` once a day.
 
 ## OSG Topology

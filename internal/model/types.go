@@ -39,12 +39,109 @@ type RepoConfig struct {
 	Branch string `json:"branch" yaml:"branch"`
 }
 
-// InventoryConfig is the parsed inventory.yaml.
+// RepoSpec is one GitOps repository of an inventory: where it is, the deploy key to fetch it
+// with, and its entry points and kubeConfig secrets.
+type RepoSpec struct {
+	// Name identifies the repository in endpoint keys, the UI and the API; it is empty for the
+	// repository of the single-repository form.
+	Name   string `json:"name" yaml:"name"`
+	URL    string `json:"url" yaml:"url"`
+	Branch string `json:"branch" yaml:"branch"`
+	// SSHKeyPath is the deploy key for this repository; empty uses GIT_SSH_KEY_PATH.
+	SSHKeyPath  string            `json:"sshKeyPath,omitzero" yaml:"sshKeyPath,omitempty"`
+	Entrypoints []EntryPoint      `json:"entrypoints" yaml:"entrypoints"`
+	Kubeconfigs map[string]string `json:"kubeconfigs,omitzero" yaml:"kubeconfigs,omitempty"`
+	// Includes graft directories of other repositories into the checkout before it is rendered,
+	// as the include list of a Flux GitRepository does.
+	Includes []RepoInclude `json:"includes,omitzero" yaml:"includes,omitempty"`
+}
+
+// RepoInclude is one include of a repository: the FromPath directory of the repository at URL
+// (branch Branch), placed at ToPath in the including checkout, replacing what is there. It is
+// fetched without credentials.
+type RepoInclude struct {
+	URL    string `json:"url" yaml:"url"`
+	Branch string `json:"branch" yaml:"branch"`
+	// FromPath is a directory of the included repository; empty is its root.
+	FromPath string `json:"fromPath,omitzero" yaml:"fromPath,omitempty"`
+	ToPath   string `json:"toPath" yaml:"toPath"`
+}
+
+// IncludeState is an include as a sync rendered it: the commit of the included repository.
+type IncludeState struct {
+	URL      string `json:"url"`
+	Branch   string `json:"branch"`
+	FromPath string `json:"fromPath,omitzero"`
+	ToPath   string `json:"toPath"`
+	Commit   string `json:"commit,omitzero"`
+}
+
+// InventoryConfig is the parsed inventory.yaml. It has one of two forms: a single repository
+// (Repo, Entrypoints and Kubeconfigs), or several (Repos).
 type InventoryConfig struct {
 	Repo             RepoConfig        `json:"repo" yaml:"repo"`
 	Entrypoints      []EntryPoint      `json:"entrypoints" yaml:"entrypoints"`
 	Kubeconfigs      map[string]string `json:"kubeconfigs" yaml:"kubeconfigs"`
 	HelmRepositories []HelmRepoConfig  `json:"helmRepositories" yaml:"helmRepositories"`
+	// Repos is set in the multi-repository form; Repo, Entrypoints and Kubeconfigs are then
+	// unset.
+	Repos []RepoSpec `json:"repos,omitzero" yaml:"repos,omitempty"`
+}
+
+// MultiRepo reports whether the config is in the multi-repository form.
+func (c InventoryConfig) MultiRepo() bool { return len(c.Repos) > 0 }
+
+// Sources are the repositories to sync: the Repos of the multi-repository form, or the one
+// repository of the single form (with an empty name).
+func (c InventoryConfig) Sources() []RepoSpec {
+	if c.MultiRepo() {
+		return c.Repos
+	}
+	return []RepoSpec{{URL: c.Repo.URL, Branch: c.Repo.Branch, Entrypoints: c.Entrypoints, Kubeconfigs: c.Kubeconfigs}}
+}
+
+// ForRepo is the single-repository config that renders one repository: its URL, entry points
+// and kubeConfig secrets, and the shared Helm repositories.
+func (c InventoryConfig) ForRepo(s RepoSpec) InventoryConfig {
+	kc := s.Kubeconfigs
+	if kc == nil {
+		kc = map[string]string{}
+	}
+	eps := s.Entrypoints
+	if eps == nil {
+		eps = []EntryPoint{}
+	}
+	return InventoryConfig{
+		Repo: RepoConfig{URL: s.URL, Branch: s.Branch}, Entrypoints: eps, Kubeconfigs: kc, HelmRepositories: c.HelmRepositories,
+	}
+}
+
+// RepoState is one repository of a multi-repository sync: the commit it was rendered at, or why
+// it could not be fetched.
+type RepoState struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Branch string `json:"branch"`
+	// Commit is the commit fetched in a sync run. In the inventory header it is the commit the
+	// repository's endpoints come from: the last one rendered when the latest sync could not
+	// fetch or render it (empty if there is none).
+	Commit string `json:"commit,omitzero"`
+	// Error is why the repository could not be fetched or rendered in the sync; its endpoints are
+	// kept as they were.
+	Error string `json:"error,omitzero"`
+	// Includes are the repository's includes with the commits they were rendered at.
+	Includes []IncludeState `json:"includes,omitzero"`
+	// Rendered is set when the sync rendered the repository (its endpoints are from Commit).
+	Rendered bool `json:"-"`
+}
+
+// RepoKey is the endpoint key of a record from a named repository of a multi-repository
+// inventory: "<repo>/<key>". The single-repository form keeps the bare key.
+func RepoKey(repo, key string) string {
+	if repo == "" {
+		return key
+	}
+	return repo + "/" + key
 }
 
 // RootOrigin says how a render root was reached.
@@ -67,6 +164,8 @@ type RootSummary struct {
 	Status string `json:"status"`
 	// Parent is the root this one was reached from; empty for entry points.
 	Parent string `json:"parent,omitzero"`
+	// Repo names the repository of a multi-repository inventory the root is in.
+	Repo string `json:"repo,omitzero"`
 }
 
 // Render stages a RenderError can come from.
@@ -86,6 +185,8 @@ type RenderError struct {
 	Message string `json:"message"`
 	// Object names the object involved ("Kind/name"), when there is one.
 	Object string `json:"object,omitzero"`
+	// Repo names the repository of a multi-repository inventory the source is in.
+	Repo string `json:"repo,omitzero"`
 }
 
 // EndpointType classifies how an endpoint is reached.
@@ -269,6 +370,10 @@ type EndpointRecord struct {
 	// RootChain lists the root paths this endpoint was reached through, entry point first. A
 	// failure of any of them keeps the endpoint. Nil means "just SourcePath".
 	RootChain []string `json:"rootChain,omitzero"`
+	// Repo names the repository of a multi-repository inventory the endpoint comes from; empty
+	// in the single-repository form and for external endpoints (stored as NULL). SourcePath and
+	// RootChain are relative to it.
+	Repo string `json:"repo,omitzero"`
 }
 
 // EndpointRow is an endpoint as stored, with its scan bookkeeping. Timestamps are ISO strings

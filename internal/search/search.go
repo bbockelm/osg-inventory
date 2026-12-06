@@ -1,8 +1,9 @@
 // Package search implements the inventory's query language and the three-way verdict a software
 // search gives each endpoint.
 //
-// A query is whitespace-separated terms, all of which must hold. origin:<origin> and
-// eol:<status> are filter terms (see FilterOrigin, FilterEOL). Another term shaped like
+// A query is whitespace-separated terms, all of which must hold. origin:<origin>, eol:<status>
+// and, in a multi-repository inventory, repo:<name> are filter terms (see FilterOrigin,
+// FilterEOL, FilterRepo). Another term shaped like
 // name<op>version (op one of < <= > >= = != :) is a software term; anything else, including
 // URLs, host:port and dotted names, is free text matched case-insensitively against the
 // endpoint's address, cluster, namespace, key, image, summary, hosts and component names.
@@ -25,12 +26,16 @@ const (
 	// FilterEOL keeps endpoints with an end-of-life evaluation of a status: eol:yes (or eol:eol),
 	// eol:approaching, eol:unknown, eol:supported, eol:distro-supported.
 	FilterEOL = "eol"
+	// FilterRepo keeps endpoints of one repository of a multi-repository inventory: repo:<name>.
+	FilterRepo = "repo"
 )
 
 // Row is what the search looks at in an endpoint.
 type Row struct {
 	// Origin is model.OriginGitOps or model.OriginExternal ("" counts as GitOps).
-	Origin       string
+	Origin string
+	// Repo is the repository of a multi-repository inventory.
+	Repo         string
 	Address      string
 	Cluster      string
 	Namespace    string
@@ -50,6 +55,7 @@ type Row struct {
 func ViewRow(v *model.EndpointView) Row {
 	r := Row{
 		Origin:       v.Origin,
+		Repo:         v.Repo,
 		EOLStatuses:  v.EOLStatuses,
 		Address:      v.Address,
 		Cluster:      v.Cluster,
@@ -83,14 +89,27 @@ type Result[T any] struct {
 // contain dots or slashes; the caller sends terms with a slash to text.
 var componentTerm = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_+-]*?)(<=|>=|!=|=|<|>|:)(.+)$`)
 
-// filterTerm matches a filter term; the value is lowercased.
-var filterTerm = regexp.MustCompile(`(?i)^(origin|eol):(\S+)$`)
+// filterTerm matches a filter term; the value is lowercased. filterTermRepos adds repo:, a
+// filter only for a multi-repository inventory.
+var (
+	filterTerm      = regexp.MustCompile(`(?i)^(origin|eol):(\S+)$`)
+	filterTermRepos = regexp.MustCompile(`(?i)^(origin|eol|repo):(\S+)$`)
+)
 
-// ParseQuery reads a search box.
-func ParseQuery(q string) model.ParsedQuery {
+// ParseQuery reads a search box of a single-repository inventory: repo:x is a software term,
+// as it has always been.
+func ParseQuery(q string) model.ParsedQuery { return ParseQueryFor(q, false) }
+
+// ParseQueryFor reads a search box; with repos (a multi-repository inventory), repo:<name> is a
+// filter term.
+func ParseQueryFor(q string, repos bool) model.ParsedQuery {
+	filters := filterTerm
+	if repos {
+		filters = filterTermRepos
+	}
 	out := model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{}, Filters: []model.FilterTerm{}}
 	for _, term := range jscompat.Fields(q) {
-		if f := filterTerm.FindStringSubmatch(term); f != nil {
+		if f := filters.FindStringSubmatch(term); f != nil {
 			out.Filters = append(out.Filters, model.FilterTerm{Name: strings.ToLower(f[1]), Value: strings.ToLower(f[2])})
 			continue
 		}
@@ -126,6 +145,8 @@ func filterMatches(r *Row, f model.FilterTerm) bool {
 			status = "eol"
 		}
 		return slices.Contains(r.EOLStatuses, status)
+	case FilterRepo:
+		return r.Repo == f.Value
 	}
 	return false
 }

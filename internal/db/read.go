@@ -69,6 +69,9 @@ func header(ctx context.Context, q querier, now time.Time) (model.InventoryHeade
 	if repo != nil {
 		h.RepoURL = *repo
 	}
+	if h.Repos, err = latestRepos(ctx, q); err != nil {
+		return h, err
+	}
 	return h, nil
 }
 
@@ -104,25 +107,29 @@ type rootInfo struct {
 	parent string
 }
 
+// rootKey identifies a root path of a repository ("" in the single-repository form).
+func rootKey(repo, path string) string { return repo + "\x00" + path }
+
+// latestRoots are the roots of the latest finished sync run, by rootKey.
 func latestRoots(ctx context.Context, q querier) (map[string]rootInfo, error) {
 	out := map[string]rootInfo{}
 	run, err := latestRunID(ctx, q)
 	if err != nil || run == 0 {
 		return out, err
 	}
-	rows, err := q.QueryContext(ctx, "SELECT path, origin, parent FROM roots WHERE sync_run_id=?", run)
+	rows, err := q.QueryContext(ctx, "SELECT path, origin, parent, coalesce(repo, '') FROM roots WHERE sync_run_id=?", run)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var path, origin string
+		var path, origin, repo string
 		var parent sql.NullString
-		if err := rows.Scan(&path, &origin, &parent); err != nil {
+		if err := rows.Scan(&path, &origin, &parent, &repo); err != nil {
 			return nil, err
 		}
-		if _, ok := out[path]; !ok {
-			out[path] = rootInfo{origin: model.RootOrigin(origin), parent: parent.String}
+		if _, ok := out[rootKey(repo, path)]; !ok {
+			out[rootKey(repo, path)] = rootInfo{origin: model.RootOrigin(origin), parent: parent.String}
 		}
 	}
 	return out, rows.Err()
@@ -191,7 +198,7 @@ func listEndpointViews(ctx context.Context, q querier) ([]model.EndpointView, er
 			v.LastScanError = strPtr(x.lastFailed)
 		}
 		v.Components = nonNil(comps[v.ID])
-		if root, ok := roots[v.SourcePath]; ok {
+		if root, ok := roots[rootKey(v.Repo, v.SourcePath)]; ok {
 			v.RootOrigin = root.origin
 			v.RootParent = root.parent
 		}
@@ -251,7 +258,7 @@ func latestRenderErrors(ctx context.Context, q querier) ([]model.RenderError, er
 		return out, err
 	}
 	rows, err := q.QueryContext(ctx,
-		"SELECT cluster, namespace, path, stage, object, message FROM render_errors WHERE sync_run_id=? ORDER BY id", run)
+		"SELECT cluster, namespace, path, stage, object, message, coalesce(repo, '') FROM render_errors WHERE sync_run_id=? ORDER BY id", run)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +266,7 @@ func latestRenderErrors(ctx context.Context, q querier) ([]model.RenderError, er
 	for rows.Next() {
 		var e model.RenderError
 		var object sql.NullString
-		if err := rows.Scan(&e.Cluster, &e.Namespace, &e.Path, &e.Stage, &object, &e.Message); err != nil {
+		if err := rows.Scan(&e.Cluster, &e.Namespace, &e.Path, &e.Stage, &object, &e.Message, &e.Repo); err != nil {
 			return nil, err
 		}
 		e.Object = object.String
@@ -277,18 +284,21 @@ func (d *DB) GetInventory(ctx context.Context, p model.InventoryParams, now time
 	if err != nil {
 		return res, fmt.Errorf("inventory: %w", err)
 	}
-	var clusters, namespaces, types, software []string
+	var clusters, namespaces, types, software, repos []string
 	filtered := []model.EndpointView{}
 	for i := range all {
 		r := &all[i]
 		clusters = append(clusters, r.Cluster)
 		namespaces = append(namespaces, r.Namespace)
 		types = append(types, string(r.Type))
+		if r.Repo != "" {
+			repos = append(repos, r.Repo)
+		}
 		for _, c := range r.Components {
 			software = append(software, c.Name)
 		}
 		if (p.Cluster == "" || r.Cluster == p.Cluster) && (p.Namespace == "" || r.Namespace == p.Namespace) &&
-			(p.Type == "" || string(r.Type) == p.Type) && (p.Origin == "" || r.Origin == p.Origin) {
+			(p.Type == "" || string(r.Type) == p.Type) && (p.Origin == "" || r.Origin == p.Origin) && (p.Repo == "" || r.Repo == p.Repo) {
 			filtered = append(filtered, *r)
 		}
 	}
@@ -298,7 +308,10 @@ func (d *DB) GetInventory(ctx context.Context, p model.InventoryParams, now time
 		Types:      uniqSorted(types),
 		Software:   uniqSorted(software),
 	}
-	parsed := search.ParseQuery(p.Q)
+	if len(repos) > 0 {
+		res.Facets.Repos = uniqSorted(repos)
+	}
+	parsed := search.ParseQueryFor(p.Q, len(repos) > 0)
 	if search.HasFilter(parsed, search.FilterEOL) {
 		if err := attachEOLStatuses(ctx, d.sql, filtered); err != nil {
 			return res, fmt.Errorf("inventory: %w", err)
@@ -344,16 +357,23 @@ func (d *DB) status(ctx context.Context, now time.Time) (model.StatusView, error
 		}); err != nil {
 		return st, err
 	}
+	for i := range st.SyncRuns {
+		repos, err := syncRunRepos(ctx, q, st.SyncRuns[i].ID)
+		if err != nil {
+			return st, err
+		}
+		st.SyncRuns[i].Repos = repos
+	}
 	run, err := latestRunID(ctx, q)
 	if err != nil {
 		return st, err
 	}
 	if run != 0 {
-		if err := scanAll(ctx, q, "SELECT cluster, namespace, path, origin, parent, status FROM roots WHERE sync_run_id=? ORDER BY id",
+		if err := scanAll(ctx, q, "SELECT cluster, namespace, path, origin, parent, status, coalesce(repo, '') FROM roots WHERE sync_run_id=? ORDER BY id",
 			[]any{run}, func(s scanner) error {
 				var r model.RootSummary
 				var parent sql.NullString
-				if err := s.Scan(&r.Cluster, &r.Namespace, &r.Path, &r.Origin, &parent, &r.Status); err != nil {
+				if err := s.Scan(&r.Cluster, &r.Namespace, &r.Path, &r.Origin, &parent, &r.Status, &r.Repo); err != nil {
 					return err
 				}
 				r.Parent = parent.String

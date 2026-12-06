@@ -115,6 +115,15 @@ spec:
               value: /scratch/tmp
             - name: GIT_SSH_KEY_PATH
               value: /secrets/git/identity
+            # Several repositories (README, "Several repositories"): give each its own deploy key
+            # with sshKeyPath in inventory.yaml (e.g. /secrets/git/<name>/identity, items of one
+            # secret mounted as files) instead of GIT_SSH_KEY_PATH.
+            # Optional: pin the git servers' host keys instead of recording them on first contact.
+            # Mount a known_hosts file (github.com's keys from
+            # https://api.github.com/meta, "ssh_keys") and point GIT_KNOWN_HOSTS at it; a host it
+            # does not list is refused.
+            # - name: GIT_KNOWN_HOSTS
+            #   value: /config/known_hosts
             - name: NRP_API_BASE
               value: https://ellm.nrp-nautilus.io/v1
             - name: NRP_MODEL

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type { ReactNode } from "react";
 import { formatUTC, plural } from "@/lib/format";
+import { githubCommitUrl } from "@/lib/github";
 import { CHANGE_KINDS, changeKindLabel } from "@/lib/labels";
 import type { ChangeEvent, ChangesResult } from "@/lib/types";
 import { queryOf, useJson } from "@/lib/useJson";
@@ -139,7 +140,21 @@ function dayTitle(day: string): string {
 
 function Cause({ ev }: { ev: ChangeEvent }) {
   const parts: ReactNode[] = [];
-  if (ev.commit) parts.push(<span key="c">sync of commit <span className="mono">{ev.commit.slice(0, 7)}</span></span>);
+  const commitLink = ev.commit && ev.repoUrl ? githubCommitUrl(ev.repoUrl, ev.commit) : null;
+  if (ev.commit)
+    parts.push(
+      <span key="c">
+        sync of {ev.repo ? `${ev.repo} ` : ""}commit{" "}
+        {commitLink ? (
+          <a className="mono" href={commitLink}>
+            {ev.commit.slice(0, 7)}
+          </a>
+        ) : (
+          <span className="mono">{ev.commit.slice(0, 7)}</span>
+        )}
+      </span>,
+    );
+  else if (ev.repo && ev.syncRunId) parts.push(<span key="s">sync #{ev.syncRunId} ({ev.repo} not synced)</span>);
   else if (ev.syncRunId) parts.push(<span key="s">sync #{ev.syncRunId}</span>);
   if (ev.scanId) parts.push(<span key="scan">scan #{ev.scanId}</span>);
   if (ev.sourceRef) parts.push(<span key="r" className="mono">{ev.sourceRef}</span>);

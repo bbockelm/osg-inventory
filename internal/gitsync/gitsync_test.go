@@ -2,16 +2,23 @@ package gitsync
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/pem"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // runGit runs the git command line to build test repositories, never signing commits and ignoring
@@ -165,5 +172,155 @@ func TestAuthFor(t *testing.T) {
 	}
 	if _, err := authFor(Options{URL: "ssh://git@github.com/x/y.git", SSHKeyPath: "/nonexistent"}); err == nil {
 		t.Error("missing key accepted")
+	}
+}
+
+func TestStrictHostKeys(t *testing.T) {
+	dir := t.TempDir()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBlock, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "id")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(pemBlock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostKey := signer.PublicKey()
+	kh := filepath.Join(dir, "known_hosts")
+	if err := os.WriteFile(kh, []byte(knownhosts.Line([]string{"github.com"}, hostKey)+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := authFor(Options{URL: "ssh://git@github.com/x/y.git", SSHKeyPath: keyPath, KnownHostsPath: kh, StrictHostKeys: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := auth.(*gitssh.PublicKeys).HostKeyCallback
+	addr := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 22}
+	if err := cb("github.com:22", addr, hostKey); err != nil {
+		t.Errorf("pinned key refused: %v", err)
+	}
+	if err := cb("example.org:22", addr, hostKey); err == nil {
+		t.Error("unknown host accepted")
+	}
+	b, _ := os.ReadFile(kh) // #nosec G304 -- test temp file
+	if strings.Count(string(b), "\n") != 1 {
+		t.Errorf("known_hosts was written:\n%s", b)
+	}
+}
+
+func TestOriginURLAndDefaultBranch(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "trunk")
+	if u, err := OriginURL(dir); err != nil || u != "" {
+		t.Errorf("OriginURL without origin = %q, %v", u, err)
+	}
+	runGit(t, dir, "remote", "add", "upstream", "https://example.org/u.git")
+	runGit(t, dir, "remote", "add", "origin", "git@github.com:example/r.git")
+	if u, err := OriginURL(dir); err != nil || u != "git@github.com:example/r.git" {
+		t.Errorf("OriginURL = %q, %v", u, err)
+	}
+	if b, err := RemoteDefaultBranch(dir); err != nil || b != "" {
+		t.Errorf("RemoteDefaultBranch without origin/HEAD = %q, %v", b, err)
+	}
+	runGit(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	if b, err := RemoteDefaultBranch(dir); err != nil || b != "main" {
+		t.Errorf("RemoteDefaultBranch = %q, %v", b, err)
+	}
+}
+
+// TestStrictHostKeyAlgorithms connects to an ssh server holding an ECDSA and an Ed25519 host key
+// while known_hosts lists only the Ed25519 one: the client must offer the algorithm it can check.
+func TestStrictHostKeyAlgorithms(t *testing.T) {
+	dir := t.TempDir()
+	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edSigner, _ := ssh.NewSignerFromKey(edPriv)
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecSigner, _ := ssh.NewSignerFromKey(ecPriv)
+	srv := &ssh.ServerConfig{NoClientAuth: true}
+	srv.AddHostKey(ecSigner)
+	srv.AddHostKey(edSigner)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				if sc, _, _, err := ssh.NewServerConn(c, srv); err == nil {
+					_ = sc.Close()
+				}
+				_ = c.Close()
+			}()
+		}
+	}()
+	addr := ln.Addr().(*net.TCPAddr)
+	kh := filepath.Join(dir, "known_hosts")
+	line := knownhosts.Line([]string{knownhosts.Normalize(addr.String())}, edSigner.PublicKey())
+	if err := os.WriteFile(kh, []byte(line+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	_, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	block, err := ssh.MarshalPrivateKey(clientPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "id")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("ssh://git@127.0.0.1:%d/x/y.git", addr.Port)
+	auth, err := authFor(Options{URL: url, SSHKeyPath: keyPath, KnownHostsPath: kh, StrictHostKeys: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := auth.(*gitssh.PublicKeys).ClientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cfg.HostKeyAlgorithms, ssh.KeyAlgoED25519) || slices.Contains(cfg.HostKeyAlgorithms, ssh.KeyAlgoECDSA256) {
+		t.Errorf("host key algorithms = %v", cfg.HostKeyAlgorithms)
+	}
+	c, err := ssh.Dial("tcp", addr.String(), cfg)
+	if err != nil {
+		t.Fatalf("handshake with the pinned ed25519 key: %v", err)
+	}
+	_ = c.Close()
+}
+
+// TestStrictHostKeysWithoutAKey: a pinned known_hosts applies to ssh URLs fetched through the
+// agent too.
+func TestStrictHostKeysWithoutAKey(t *testing.T) {
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	k, _ := ssh.NewPublicKey(pub)
+	if err := os.WriteFile(kh, []byte(knownhosts.Line([]string{"github.com"}, k)+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSH_AUTH_SOCK", "")
+	_, err := authFor(Options{URL: "ssh://git@github.com/x/y.git", KnownHostsPath: kh, StrictHostKeys: true})
+	if err == nil || !strings.Contains(err.Error(), "ssh agent") {
+		t.Errorf("without a key or an agent: %v", err)
+	}
+	if a, err := authFor(Options{URL: "https://github.com/x/y.git", KnownHostsPath: kh, StrictHostKeys: true}); a != nil || err != nil {
+		t.Errorf("https: %v %v", a, err)
 	}
 }

@@ -39,6 +39,84 @@ func TestParseWithDefaults(t *testing.T) {
 	}
 }
 
+const yamlRepos = `
+repos:
+  - name: tiger-osg-config
+    url: ssh://git@github.com/opensciencegrid/tiger-osg-config.git
+    sshKeyPath: /secrets/git/tiger-osg-config/identity
+    entrypoints:
+      - { cluster: tiger, namespace: osg, path: manifests/production }
+    kubeconfigs: { geddes-kubeconfig: geddes }
+  - name: path-facility-config
+    url: ssh://git@github.com/CHTC/path-facility-config.git
+    branch: main
+    entrypoints:
+      - { cluster: path-fiu, namespace: flux-system, path: clusters/fiu, enabled: false }
+    includes:
+      - { url: "https://github.com/opensciencegrid/osg-k8s-cvmfs.git", branch: main, fromPath: cvmfs-daemonset, toPath: manifests/base/cvmfs-daemonset }
+helmRepositories: [{ name: jupyterhub, url: "https://jupyterhub.github.io/helm-chart/" }]
+`
+
+func TestParseRepos(t *testing.T) {
+	c, err := Parse([]byte(yamlRepos))
+	if err != nil {
+		t.Fatal(err)
+	}
+	helm := []model.HelmRepoConfig{{Name: "jupyterhub", URL: "https://jupyterhub.github.io/helm-chart/"}}
+	want := model.InventoryConfig{
+		Repos: []model.RepoSpec{
+			{
+				Name: "tiger-osg-config", URL: "ssh://git@github.com/opensciencegrid/tiger-osg-config.git", Branch: "master",
+				SSHKeyPath:  "/secrets/git/tiger-osg-config/identity",
+				Entrypoints: []model.EntryPoint{{Cluster: "tiger", Namespace: "osg", Path: "manifests/production", Enabled: true}},
+				Kubeconfigs: map[string]string{"geddes-kubeconfig": "geddes"},
+			},
+			{
+				Name: "path-facility-config", URL: "ssh://git@github.com/CHTC/path-facility-config.git", Branch: "main",
+				Entrypoints: []model.EntryPoint{{Cluster: "path-fiu", Namespace: "flux-system", Path: "clusters/fiu"}},
+				Kubeconfigs: map[string]string{},
+				Includes: []model.RepoInclude{{
+					URL: "https://github.com/opensciencegrid/osg-k8s-cvmfs.git", Branch: "main",
+					FromPath: "cvmfs-daemonset", ToPath: "manifests/base/cvmfs-daemonset",
+				}},
+			},
+		},
+		HelmRepositories: helm,
+	}
+	if !reflect.DeepEqual(c, want) {
+		t.Fatalf("Parse = %+v\nwant %+v", c, want)
+	}
+	if !c.MultiRepo() || len(c.Sources()) != 2 {
+		t.Errorf("MultiRepo = %v, Sources = %d", c.MultiRepo(), len(c.Sources()))
+	}
+	single := c.ForRepo(c.Repos[1])
+	wantSingle := model.InventoryConfig{
+		Repo:        model.RepoConfig{URL: "ssh://git@github.com/CHTC/path-facility-config.git", Branch: "main"},
+		Entrypoints: c.Repos[1].Entrypoints, Kubeconfigs: map[string]string{}, HelmRepositories: helm,
+	}
+	if !reflect.DeepEqual(single, wantSingle) {
+		t.Errorf("ForRepo = %+v\nwant %+v", single, wantSingle)
+	}
+}
+
+func TestSingleFormSources(t *testing.T) {
+	c, err := Parse([]byte(yamlOK))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MultiRepo() {
+		t.Fatal("single form read as multi-repository")
+	}
+	src := c.Sources()
+	if len(src) != 1 || src[0].Name != "" || src[0].URL != c.Repo.URL || src[0].Branch != "master" ||
+		!reflect.DeepEqual(src[0].Entrypoints, c.Entrypoints) || !reflect.DeepEqual(src[0].Kubeconfigs, c.Kubeconfigs) {
+		t.Errorf("Sources = %+v", src)
+	}
+	if got := c.ForRepo(src[0]); !reflect.DeepEqual(got, c) {
+		t.Errorf("ForRepo of the single form = %+v\nwant %+v", got, c)
+	}
+}
+
 func TestParseOptionalSections(t *testing.T) {
 	c, err := Parse([]byte("repo: {url: x, branch: main}\nentrypoints: [{cluster: a, namespace: b, path: c}]"))
 	if err != nil {
@@ -74,6 +152,30 @@ func TestParseNamesTheBadField(t *testing.T) {
 		{"repo: {url: \"  \"}", `repo\.url is required`},
 		{"repo: {url: x}\nhelmRepositories: {}", `helmRepositories must be a list`},
 		{"", `repo\.url is required`},
+		{"repos: {a: b}", `repos must be a list`},
+		{"repos: []", `repos must list at least one repository`},
+		{"repos: [{url: x}]", `repos\[0\]\.name is required`},
+		{"repos: [{name: A, url: x}]", `repos\[0\]\.name must be lowercase`},
+		{"repos: [{name: a/b, url: x}]", `repos\[0\]\.name must be lowercase`},
+		{"repos: [{name: a, url: x}, {name: a, url: y}]", `repos\[1\]\.name a is used twice`},
+		{"repos: [{name: a}]", `repos\[0\]\.url is required`},
+		{"repos: [{name: a, url: x, branch: 1}]", `repos\[0\]\.branch must be a string`},
+		{"repos: [{name: a, url: x, sshKeyPath: [k]}]", `repos\[0\]\.sshKeyPath must be a string`},
+		{"repos: [{name: a, url: x, entrypoints: [{cluster: c, namespace: n}]}]", `repos\[0\]\.entrypoints\[0\]\.path is required`},
+		{"repos: [{name: a, url: x, kubeconfigs: {k: 1}}]", `repos\[0\]\.kubeconfigs\.k must be a string`},
+		{"repos: [{name: a, url: x}]\nrepo: {url: x}", `repos cannot be combined with repo`},
+		{"repos: [{name: a, url: x}]\nentrypoints: []", `repos cannot be combined with entrypoints`},
+		{"repos: [{name: a, url: x}]\nkubeconfigs: {}", `repos cannot be combined with kubeconfigs`},
+		{"repos: [{name: a, url: x}]\nhelmRepositories: [{name: h}]", `helmRepositories\[0\]\.url`},
+		{"repos: [{name: a-1, url: x}]", ""},
+		{"repos: [{name: a, url: x, includes: {}}]", `repos\[0\]\.includes must be a list`},
+		{"repos: [{name: a, url: x, includes: [{toPath: d}]}]", `repos\[0\]\.includes\[0\]\.url is required`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\"}]}]", `repos\[0\]\.includes\[0\]\.toPath is required`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: ../d}]}]", `includes\[0\]\.toPath must be a relative path`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: /d}]}]", `includes\[0\]\.toPath must be a relative path`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: d, fromPath: a/../../b}]}]", `includes\[0\]\.fromPath must be a relative path`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: ./}]}]", `toPath must not be the repository root`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: d/e, fromPath: f}]}]", ""},
 	}
 	for _, c := range cases {
 		_, err := Parse([]byte(c.yaml))

@@ -109,17 +109,18 @@ clean-frontend: ## Remove frontend build artifacts
 # --- Browser tests ---
 #
 # web/e2e (Playwright, Chromium) opens every page at desktop and phone width, light and dark,
-# against three servers of bin/osg-inventory: a full fixture database, one with only a GitOps
-# sync, and none (503s). The fixtures are synthetic (example.org hosts) and written without
+# against four servers of bin/osg-inventory: a full fixture database, one with only a GitOps
+# sync, one of a multi-repository inventory, and none (503s). The fixtures are synthetic (example.org hosts) and written without
 # network access. Screenshots go to web/e2e-shots. Needs `make frontend-install` first.
 
 E2E_DATA ?= data/e2e
 
 .PHONY: e2e-fixtures
-e2e-fixtures: ## Write the browser tests' databases (full.db, bare.db) into E2E_DATA
+e2e-fixtures: ## Write the browser tests' databases (full.db, bare.db, repos.db) into E2E_DATA
 	@mkdir -p $(E2E_DATA)
 	go run ./internal/dbtest/cmd/fixturedb -out $(E2E_DATA)/full.db
 	go run ./internal/dbtest/cmd/fixturedb -out $(E2E_DATA)/bare.db -bare
+	go run ./internal/dbtest/cmd/fixturedb -out $(E2E_DATA)/repos.db -repos
 
 .PHONY: e2e
 e2e: build-prod e2e-fixtures ## Browser tests of every page against the embedded UI (screenshots in web/e2e-shots)

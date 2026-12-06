@@ -11,7 +11,7 @@ internal/db/         SQLite schema (migrations), reads and writes; the worker is
 internal/gitsync/    clone/fetch/reset of the GitOps repo (go-git)
 internal/render/     kustomize, helm and Flux hops, as Flux renders the repo; seed-config
 internal/extract/    endpoints from rendered manifests (Ingress, IngressRoute, LoadBalancer, host ports)
-internal/sync/       one sync: render, extract, record
+internal/sync/       one sync: render, extract, record (one repository or several, with includes)
 internal/scan/       image catalogue (go-containerregistry, syft), evidence, LLM, validation
 internal/dtrack/     Dependency-Track BOMs and push
 internal/backup/     S3 snapshots of the database

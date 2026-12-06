@@ -70,6 +70,10 @@ type ChangeEvent struct {
 	// event; SourceRef is another source's own reference.
 	SyncRunID *int64 `json:"syncRunId,omitempty"`
 	Commit    string `json:"commit,omitzero"`
+	// Repo and RepoURL name the repository of a multi-repository inventory the sync event's
+	// endpoint comes from; Commit is that repository's commit.
+	Repo      string `json:"repo,omitzero"`
+	RepoURL   string `json:"repoUrl,omitzero"`
 	ScanID    *int64 `json:"scanId,omitempty"`
 	SourceRef string `json:"sourceRef,omitzero"`
 	// Container and Component identify the component of a component event.

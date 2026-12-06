@@ -7,6 +7,7 @@ import { getJson, inventoryQuery, type Loaded } from "@/lib/api";
 import { formatAgo } from "@/lib/format";
 import { normalizeInventory } from "@/lib/endpoint";
 import { githubCommitUrl } from "@/lib/github";
+import type { RepoState } from "@/lib/types";
 import type { EndpointView, InventoryParams, InventoryResult, Op } from "@/lib/types";
 import { DocumentTitle } from "./DocumentTitle";
 import { InventoryTable } from "./InventoryTable";
@@ -70,6 +71,25 @@ function Group({
   );
 }
 
+/** A repository's short commit, linked to GitHub when it is there, and its sync error. */
+function RepoCommit({ repo }: { repo: RepoState }) {
+  const link = repo.commit ? githubCommitUrl(repo.url, repo.commit) : null;
+  const short = repo.commit ? repo.commit.slice(0, 7) : "never synced";
+  return (
+    <span className={repo.error ? "repo-commit warn" : "repo-commit"} title={repo.error ? `Not synced: ${repo.error}` : undefined}>
+      {repo.name}{" "}
+      {link ? (
+        <a className="mono" href={link}>
+          {short}
+        </a>
+      ) : (
+        <span className="mono">{short}</span>
+      )}
+      {repo.error && " (stale)"}
+    </span>
+  );
+}
+
 function Coverage({ inv, now }: { inv: InventoryResult; now: string }) {
   const h = inv.header;
   const commitLink = h.repoUrl && h.commitSha ? githubCommitUrl(h.repoUrl, h.commitSha) : null;
@@ -77,7 +97,17 @@ function Coverage({ inv, now }: { inv: InventoryResult; now: string }) {
   return (
     <ul className="status-strip" aria-label="Inventory coverage">
       <li>
-        {h.commitSha && h.syncedAt ? (
+        {h.repos && h.repos.length > 0 && h.syncedAt ? (
+          <>
+            Synced {formatAgo(h.syncedAt, now)}:{" "}
+            {h.repos.map((r, i) => (
+              <span key={r.name}>
+                {i > 0 && ", "}
+                <RepoCommit repo={r} />
+              </span>
+            ))}
+          </>
+        ) : h.commitSha && h.syncedAt ? (
           <>
             Synced{" "}
             {commitLink ? (
@@ -108,7 +138,7 @@ function Coverage({ inv, now }: { inv: InventoryResult; now: string }) {
   );
 }
 
-/** The inventory for the search in the URL (?q=&cluster=&namespace=&type=&origin=), fetched from /api/inventory. */
+/** The inventory for the search in the URL (?q=&cluster=&namespace=&type=&origin=&repo=), fetched from /api/inventory. */
 export function Inventory() {
   const sp = useSearchParams();
   const params: InventoryParams = {
@@ -117,6 +147,7 @@ export function Inventory() {
     namespace: one(sp.get("namespace")),
     type: one(sp.get("type")),
     origin: one(sp.get("origin")),
+    repo: one(sp.get("repo")),
   };
   const exportQuery = inventoryQuery(params);
   // While a new search loads, the previous result stays on screen, with the filters it was for.
@@ -175,7 +206,7 @@ function InventoryView({
 }) {
   const { header, query } = inv;
   const versionSearch = query.components.length > 0;
-  const filtering = Boolean(params.q || params.cluster || params.namespace || params.type || params.origin);
+  const filtering = Boolean(params.q || params.cluster || params.namespace || params.type || params.origin || params.repo);
   const hits = query.components.map((c) => c.name);
   const table = (rows: EndpointView[], label: string, explain = false) => (
     <InventoryTable
@@ -184,6 +215,7 @@ function InventoryView({
       reasonFor={explain ? hits[0] : undefined}
       repoUrl={header.repoUrl}
       commitSha={header.commitSha}
+      repos={header.repos}
       now={now}
       label={label}
     />
@@ -218,6 +250,7 @@ function InventoryView({
         namespace={params.namespace}
         type={params.type}
         origin={params.origin}
+        repo={params.repo}
         facets={inv.facets}
       />
 
@@ -308,6 +341,7 @@ function InventoryView({
                   <li key={i}>
                     <span className="mono">{m.object ? `${m.object} in ${m.path}` : m.path}</span>{" "}
                     <span className="quiet">
+                      {m.repo && `${m.repo}: `}
                       {m.cluster} / {m.namespace}
                     </span>
                   </li>

@@ -207,3 +207,37 @@ func TestSourceURLOfHelmRelease(t *testing.T) {
 		t.Errorf("source without a parent = %q", got)
 	}
 }
+
+func TestMultiRepoSourcesAndColumns(t *testing.T) {
+	ctx := export.Context{CommitSha: "fingerprint", Repos: []model.RepoState{
+		{Name: "a", URL: "ssh://git@github.com/o/a.git", Commit: "aaa"},
+		{Name: "b", URL: "ssh://git@github.com/o/b.git"},
+	}}
+	ep := model.EndpointView{}
+	ep.Repo, ep.Key, ep.SourcePath, ep.Address = "a", "a/tiger/osg/Ingress/x/x.org", "manifests/x", "https://x.org"
+	if got := export.SourceURL(&ep, ctx); got != "https://github.com/o/a/tree/aaa/manifests/x" {
+		t.Errorf("source of a = %q", got)
+	}
+	ep.Repo = "b" // no commit known
+	if got := export.SourceURL(&ep, ctx); got != "manifests/x" {
+		t.Errorf("source of b = %q", got)
+	}
+	ep.Repo = "" // an endpoint left over from the single-repository form
+	if got := export.SourceURL(&ep, ctx); got != "manifests/x" {
+		t.Errorf("source without a repo = %q", got)
+	}
+	ep.Repo = "a"
+	inv := model.InventoryResult{Rows: []model.EndpointView{ep}}
+	csv := export.CSV(&inv, ctx)
+	header, rest, _ := strings.Cut(csv, "\r\n")
+	if !strings.HasSuffix(header, ",origin,repo") || !strings.HasSuffix(rest, ",gitops,a\r\n") {
+		t.Errorf("csv = %q", csv)
+	}
+	if export.JSONRow(&ep, ctx).Repo != "a" {
+		t.Error("JSON row without its repo")
+	}
+	single := export.CSV(&inv, export.Context{})
+	if h, _, _ := strings.Cut(single, "\r\n"); strings.HasSuffix(h, ",repo") {
+		t.Errorf("single-form csv has a repo column: %q", h)
+	}
+}

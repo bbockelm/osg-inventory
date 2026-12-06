@@ -193,6 +193,7 @@ func TestListTools(t *testing.T) {
 		"cluster":{"type":"string","description":"Exact cluster name (see facets.clusters)."},
 		"namespace":{"type":"string","description":"Exact namespace (see facets.namespaces)."},
 		"type":{"type":"string","description":"Endpoint type: http, tcp, loadbalancer or host (external endpoints are host)."},
+		"repo":{"type":"string","description":"Exact repository name, when the inventory has several GitOps repositories (see facets.repos)."},
 		"origin":{"type":"string","description":"gitops or external; empty lists both."},
 		"limit":{"type":"integer","minimum":1,"maximum":500,"description":"Rows per group (default 50, max 500)."}}}`))
 	if init := c.session.InitializeResult(); !strings.Contains(init.Instructions, "Read-only") || init.ServerInfo.Name != "osg-inventory" {

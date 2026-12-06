@@ -540,7 +540,8 @@ func markTwin(p *ordjson.Object, comps []*ordjson.Object) {
 
 // ProjectNames names each endpoint's project (by key). The name is the endpoint's identity
 // across image changes, so it does not depend on order: an address shared by several endpoints
-// gets the owning object appended on every one of them.
+// gets the owning object appended on every one of them. In a multi-repository inventory the
+// owning object is prefixed with its repository ("repo:cluster/namespace/Kind/name").
 func ProjectNames(eps []export.Row) map[string]string {
 	perAddress := map[string]int{}
 	for _, e := range eps {
@@ -549,15 +550,19 @@ func ProjectNames(eps []export.Row) map[string]string {
 	used := map[string]bool{}
 	out := map[string]string{}
 	for _, e := range eps {
-		parts := strings.Split(e.Key, "/") // cluster/namespace/Kind/name[/host]
+		key, scope := e.Key, ""
+		if e.Repo != "" {
+			key, scope = strings.TrimPrefix(e.Key, e.Repo+"/"), e.Repo+":"
+		}
+		parts := strings.Split(key, "/") // cluster/namespace/Kind/name[/host]
 		var name string
 		switch {
 		case strings.HasPrefix(e.Address, "("): // a load balancer without a fixed IP
-			name = e.Cluster + "/" + e.Namespace + "/" + at(parts, 3)
+			name = scope + e.Cluster + "/" + e.Namespace + "/" + at(parts, 3)
 		case perAddress[e.Address] == 1:
 			name = e.Address
 		default:
-			name = e.Address + " (" + strings.Join(parts[:min(4, len(parts))], "/") + ")"
+			name = e.Address + " (" + scope + strings.Join(parts[:min(4, len(parts))], "/") + ")"
 		}
 		if used[name] {
 			name = e.Address + " (" + e.Key + ")"
@@ -628,6 +633,9 @@ func NewDesiredProject(e *export.Row, name string, digest, sbom *string) (Desire
 		scanned = "scanned"
 	}
 	tags = append(tags, "cluster:"+e.Cluster, "namespace:"+e.Namespace, "type:"+string(e.Type), scanned)
+	if e.Repo != "" {
+		tags = append(tags, "repo:"+e.Repo)
+	}
 	for _, s := range important {
 		tags = append(tags, "sw:"+ProductKey(s.Name))
 	}
