@@ -330,8 +330,9 @@ CREATE INDEX endpoints_origin ON endpoints(origin);
 // repository an endpoint, root, render error or sync event comes from; they are NULL in the
 // single-repository form (and for external endpoints). sync_run_repos records each repository a
 // multi-repository sync fetched: its commit, or the error that kept it from being fetched or
-// rendered (commit_sha NULL when it could not be fetched), and the commits of its includes
-// (includes_json, NULL without includes).
+// rendered (commit_sha NULL when it could not be fetched), the commits of its includes
+// (includes_json, NULL without includes), and whether the run rendered it (rendered: its
+// endpoints come from commit_sha; otherwise they were kept from an earlier run).
 const schemaRepos = `
 ALTER TABLE endpoints ADD COLUMN repo TEXT;
 ALTER TABLE roots ADD COLUMN repo TEXT;
@@ -346,9 +347,11 @@ CREATE TABLE sync_run_repos (
   commit_sha TEXT,
   error TEXT,
   includes_json TEXT,
+  rendered INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (sync_run_id, name)
 );
 CREATE INDEX sync_run_repos_name ON sync_run_repos(name, sync_run_id);
+CREATE INDEX endpoint_events_repo_at ON endpoint_events(repo, at);
 `
 
 // ErrNoDatabase is returned (wrapped) by OpenReadOnly when the file does not exist yet: the

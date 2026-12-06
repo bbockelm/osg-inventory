@@ -29,7 +29,6 @@ func TestParseQuery(t *testing.T) {
 		{"xrootd.example.org:1094", model.ParsedQuery{Text: []string{"xrootd.example.org:1094"}, Components: []model.ComponentTerm{}}},
 		{"hub.opensciencegrid.org/x/y:1", model.ParsedQuery{Text: []string{"hub.opensciencegrid.org/x/y:1"}, Components: []model.ComponentTerm{}}},
 		{"osdf-origin:v7.26.2", model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{{Name: "osdf-origin", Op: versions.OpPrefix, Version: "v7.26.2"}}}},
-		{"repo:Tiger-OSG-Config", model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{}, Filters: []model.FilterTerm{{Name: "repo", Value: "tiger-osg-config"}}}},
 		// origin: and eol: are filter terms, not software.
 		{"Origin:External htcondor-ce<25 eol:YES", model.ParsedQuery{
 			Text:       []string{},
@@ -44,6 +43,17 @@ func TestParseQuery(t *testing.T) {
 		if got := ParseQuery(c.q); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("ParseQuery(%q) = %+v, want %+v", c.q, got, c.want)
 		}
+	}
+}
+
+func TestRepoTermOnlyWithRepos(t *testing.T) {
+	single := ParseQuery("repo:Tiger-OSG-Config")
+	if len(single.Filters) != 0 || len(single.Components) != 1 || single.Components[0].Name != "repo" {
+		t.Errorf("single form: %+v", single)
+	}
+	multi := ParseQueryFor("repo:Tiger-OSG-Config", true)
+	if !reflect.DeepEqual(multi.Filters, []model.FilterTerm{{Name: "repo", Value: "tiger-osg-config"}}) || len(multi.Components) != 0 {
+		t.Errorf("multi form: %+v", multi)
 	}
 }
 
@@ -71,7 +81,7 @@ func addresses(rows []Row) []string {
 }
 
 func filter(rows []Row, q string) Result[Row] {
-	return Filter(rows, ParseQuery(q), func(r *Row) Row { return *r })
+	return Filter(rows, ParseQueryFor(q, true), func(r *Row) Row { return *r })
 }
 
 func notScanned(r *Row) { r.Scanned = new(bool) }
@@ -219,7 +229,7 @@ func TestFilterTerms(t *testing.T) {
 			t.Errorf("%q matches %q, want %q", tc.q, got, tc.want)
 		}
 	}
-	if !HasFilter(ParseQuery("x eol:yes"), FilterEOL) || HasFilter(ParseQuery("origin:gitops"), FilterEOL) || !HasFilter(ParseQuery("repo:a"), FilterRepo) {
+	if !HasFilter(ParseQuery("x eol:yes"), FilterEOL) || HasFilter(ParseQuery("origin:gitops"), FilterEOL) || !HasFilter(ParseQueryFor("repo:a", true), FilterRepo) {
 		t.Error("HasFilter")
 	}
 }

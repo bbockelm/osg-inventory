@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -212,6 +213,9 @@ func parseIncludes(v any, field string) ([]model.RepoInclude, error) {
 		var err error
 		if in.URL, err = requireString(m, "url", where); err != nil {
 			return nil, err
+		}
+		if u, err := url.Parse(strings.TrimSpace(in.URL)); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			return nil, errorf("%s.url must be an https URL without credentials: includes are fetched anonymously", where)
 		}
 		branch, ok, err := optionalString(m, "branch", where)
 		if err != nil {

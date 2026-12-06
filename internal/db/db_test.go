@@ -195,7 +195,7 @@ func TestSyncRunsAndState(t *testing.T) {
 		b := must[int64](t)(d.StartSyncRun(ctx, "bbb", "c2", t1))
 		ok(t, d.FinishSyncRun(ctx, b, SyncRunResult{Status: SyncFailed, Error: "x"}, t1))
 		s := must[*LastSync](t)(d.LastSuccessfulSync(ctx))
-		if s == nil || *s != (LastSync{CommitSha: "aaa", ConfigHash: "c1", RootsFailed: 0, FinishedAt: ts(t0)}) {
+		if s == nil || *s != (LastSync{ID: a, CommitSha: "aaa", ConfigHash: "c1", RootsFailed: 0, FinishedAt: ts(t0)}) {
 			t.Errorf("last = %+v", s)
 		}
 	})

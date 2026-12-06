@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,8 +42,9 @@ type Options struct {
 	// KnownHostsPath is the known_hosts file; empty means ~/.ssh/known_hosts. Unknown hosts are
 	// added on first contact; a host whose key changed is refused.
 	KnownHostsPath string
-	// StrictHostKeys refuses hosts the known_hosts file does not list instead of recording
-	// them, and never writes the file (a pinned, possibly read-only file).
+	// StrictHostKeys, with KnownHostsPath, refuses hosts the file does not list instead of
+	// recording them and never writes it (a pinned, possibly read-only file). It applies to every
+	// ssh URL, with a key or through the ssh agent.
 	StrictHostKeys bool
 	// Depth limits clone and fetch to that many commits of history; 0 fetches all of it.
 	Depth int
@@ -239,12 +241,16 @@ func authFor(o Options) (transport.AuthMethod, error) {
 	if err != nil {
 		return nil, fmt.Errorf("repository URL: %w", err)
 	}
-	if ep.Protocol != "ssh" || o.SSHKeyPath == "" {
+	strict := o.StrictHostKeys && o.KnownHostsPath != ""
+	if ep.Protocol != "ssh" || (o.SSHKeyPath == "" && !strict) {
 		return nil, nil
 	}
 	user := ep.User
 	if user == "" {
 		user = "git"
+	}
+	if strict {
+		return strictAuth(o, ep, user)
 	}
 	keys, err := gitssh.NewPublicKeysFromFile(user, o.SSHKeyPath, "")
 	if err != nil {
@@ -258,13 +264,36 @@ func authFor(o Options) (transport.AuthMethod, error) {
 		}
 		khPath = filepath.Join(home, ".ssh", "known_hosts")
 	}
-	if o.StrictHostKeys {
-		if keys.HostKeyCallback, err = knownhosts.New(khPath); err != nil {
-			return nil, fmt.Errorf("known_hosts: %w", err)
-		}
-		return keys, nil
-	}
 	keys.HostKeyCallback = acceptNewHostKey(khPath)
+	return keys, nil
+}
+
+// strictAuth checks host keys against the pinned known_hosts file only, with or without a key
+// (without one, the ssh agent, as go-git does by default). The host key algorithms offered are
+// those of the keys the file lists for the host, so any one of the host's key types is enough.
+func strictAuth(o Options, ep *transport.Endpoint, user string) (transport.AuthMethod, error) {
+	db, err := gitssh.NewKnownHostsDb(o.KnownHostsPath)
+	if err != nil {
+		return nil, fmt.Errorf("known_hosts: %w", err)
+	}
+	port := ep.Port
+	if port == 0 {
+		port = 22
+	}
+	algorithms := db.HostKeyAlgorithms(net.JoinHostPort(ep.Host, strconv.Itoa(port)))
+	if o.SSHKeyPath == "" {
+		agent, err := gitssh.NewSSHAgentAuth(user)
+		if err != nil {
+			return nil, fmt.Errorf("ssh agent: %w", err)
+		}
+		agent.HostKeyCallback, agent.HostKeyAlgorithms = db.HostKeyCallback(), algorithms
+		return agent, nil
+	}
+	keys, err := gitssh.NewPublicKeysFromFile(user, o.SSHKeyPath, "")
+	if err != nil {
+		return nil, fmt.Errorf("ssh key %s: %w", o.SSHKeyPath, err)
+	}
+	keys.HostKeyCallback, keys.HostKeyAlgorithms = db.HostKeyCallback(), algorithms
 	return keys, nil
 }
 

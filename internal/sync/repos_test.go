@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/djw8605/osg-inventory/internal/db"
+	"github.com/djw8605/osg-inventory/internal/manifest"
 	"github.com/djw8605/osg-inventory/internal/model"
+	"github.com/djw8605/osg-inventory/internal/render"
 )
 
 const (
@@ -115,8 +117,8 @@ func TestReposSync(t *testing.T) {
 		t.Errorf("fetched %v", rf.fetched)
 	}
 	wantStates := []model.RepoState{
-		{Name: "a", URL: urlA, Branch: "master", Commit: "a1"},
-		{Name: "b", URL: urlB, Branch: "main", Commit: "b1"},
+		{Name: "a", URL: urlA, Branch: "master", Commit: "a1", Rendered: true},
+		{Name: "b", URL: urlB, Branch: "main", Commit: "b1", Rendered: true},
 	}
 	if r.Skipped || r.Endpoints != 8 || r.Removed != 0 || r.Commit != Fingerprint(wantStates) || !reflect.DeepEqual(r.Repos, wantStates) {
 		t.Fatalf("result = %+v", r)
@@ -468,5 +470,130 @@ func TestStageCheckoutRefusesEscapes(t *testing.T) {
 		if err := stageCheckout(src, filepath.Join(t.TempDir(), "s"), []graft{g}); err == nil {
 			t.Errorf("graft %+v accepted", g)
 		}
+	}
+}
+
+// TestReposRenderFailureIsRetried: a repository fetched but not rendered (here its staging fails)
+// keeps its endpoints, roots and render errors, and is rendered again by the next sync although
+// no commit changed.
+func TestReposRenderFailureIsRetried(t *testing.T) {
+	rf := newReposFixture(t)
+	inc := filepath.Join(t.TempDir(), "included")
+	if err := os.MkdirAll(filepath.Join(inc, "pkg"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"pkg/kustomization.yaml": "resources: [svc.yaml]\n", "pkg/svc.yaml": includedService} {
+		if err := os.WriteFile(filepath.Join(inc, name), []byte(text), 0o600); err != nil { // #nosec G703 -- test temp file
+			t.Fatal(err)
+		}
+	}
+	cfg := strings.Replace(reposConfig, "    kubeconfigs: { edge-kubeconfig: edge }\nhelmRepositories", `    kubeconfigs: { edge-kubeconfig: edge }
+    includes:
+      - { url: "https://github.com/example/included.git", toPath: manifests/base/grafted, fromPath: pkg }
+helmRepositories`, 1)
+	if err := os.WriteFile(rf.cfgPath, []byte(cfg), 0o600); err != nil { // #nosec G703 -- test temp file
+		t.Fatal(err)
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	deps := rf.deps()
+	deps.RenderRetry = 10000 * time.Hour
+	deps.SyncInclude = func(context.Context, model.RepoInclude) (string, string, error) { return "i1", inc, nil }
+	deps.StageDir = func(repo string) string { return filepath.Join(stage, repo) }
+	run := func() Result {
+		t.Helper()
+		r, err := Run(context.Background(), rf.db, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	ctx := context.Background()
+	run()
+	before, err := rf.db.GetStatus(ctx, rf.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Staging fails: its parent is a file.
+	if err := os.RemoveAll(stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stage, []byte("x"), 0o600); err != nil { // #nosec G703 -- test temp file
+		t.Fatal(err)
+	}
+	rf.commits["a"] = "a2"
+	rf.clock = rf.clock.Add(time.Minute)
+	r := run()
+	if r.Skipped || r.Repos[1].Error == "" || r.Repos[1].Commit != "b1" || r.Repos[1].Rendered || r.Removed != 0 {
+		t.Fatalf("failing run: %+v", r)
+	}
+	if e := rf.endpoint("b/tiger/osg/Service/collector"); !slices.Contains(e.Notes, "stale: repository b could not be synced") {
+		t.Errorf("b notes = %v", e.Notes)
+	}
+	after, err := rf.db.GetStatus(ctx, rf.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Roots) != len(before.Roots) || len(after.RenderErrors) != len(before.RenderErrors) {
+		t.Errorf("roots %d -> %d, render errors %d -> %d", len(before.Roots), len(after.Roots), len(before.RenderErrors), len(after.RenderErrors))
+	}
+	if after.SyncRuns[0].RootsOK+after.SyncRuns[0].RootsFailed >= before.SyncRuns[0].RootsOK+before.SyncRuns[0].RootsFailed {
+		t.Errorf("kept roots counted as rendered: %+v", after.SyncRuns[0])
+	}
+	inv, err := rf.db.GetInventory(ctx, model.InventoryParams{Repo: "b"}, rf.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range inv.Rows {
+		if row.RootOrigin == "" {
+			t.Errorf("%s lost its root origin", row.Key)
+		}
+	}
+	if b := inv.Header.Repos[1]; b.Commit != "b1" || b.Error == "" {
+		t.Errorf("header b = %+v", b)
+	}
+
+	// The failure goes away: the next sync renders b again although nothing changed.
+	if err := os.Remove(stage); err != nil {
+		t.Fatal(err)
+	}
+	rf.clock = rf.clock.Add(time.Minute)
+	if r := run(); r.Skipped || r.Repos[1].Error != "" {
+		t.Fatalf("recovery run: %+v", r)
+	}
+	if e := rf.endpoint("b/tiger/osg/Service/collector"); len(e.Notes) != 0 {
+		t.Errorf("b notes after recovery = %v", e.Notes)
+	}
+	if !run().Skipped {
+		t.Error("a sync after the recovery was not skipped")
+	}
+}
+
+// TestReposFailedRunRecordsRepos: a run that fails records its repositories, so its fingerprint
+// is never shown as a commit.
+func TestReposFailedRunRecordsRepos(t *testing.T) {
+	rf := newReposFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	deps := rf.deps()
+	inner := deps.MakeRenderDeps
+	deps.MakeRenderDeps = func(repoPath string) render.Deps {
+		rd := inner(repoPath)
+		build := rd.KustomizeBuild
+		rd.KustomizeBuild = func(ctx context.Context, rel string) ([]*manifest.Map, error) {
+			cancel()
+			return build(ctx, rel)
+		}
+		return rd
+	}
+	if _, err := Run(ctx, rf.db, deps); err == nil {
+		t.Fatal("a cancelled sync succeeded")
+	}
+	st, err := rf.db.GetStatus(context.Background(), rf.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.SyncRuns) != 1 || st.SyncRuns[0].Status != db.SyncFailed || len(st.SyncRuns[0].Repos) != 2 || st.SyncRuns[0].Repos[0].Commit != "a1" {
+		t.Errorf("runs = %+v", st.SyncRuns)
 	}
 }

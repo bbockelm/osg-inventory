@@ -106,12 +106,17 @@ helmRepositories: [...]             # shared by all repositories
 - Endpoint keys start with the repository name (`tiger-osg-config/tiger/osg/Ingress/web/host`);
   `sourcePath` stays relative to the repository, and each endpoint has a `repo` field in the API,
   the exports (a `repo` column at the end of the CSV) and the MCP tools. The search takes
-  `repo:<name>`, `GET /api/inventory` and `/export` take `repo=`, and the UI has a Repository
-  filter. Switching an existing database between the two forms changes every key: the old
-  endpoints are removed and the new ones added.
+  `repo:<name>` (only in this form: in the single-repository form `repo:x` is a software term as
+  before), `GET /api/inventory` and `/export` take `repo=`, and the UI has a Repository filter.
+- Switching an existing database from the single-repository form to this one re-keys every
+  endpoint: the old endpoints are removed and the new ones added (with `added` events). A
+  repository that cannot be fetched on that first sync is not kept, as it has no endpoints under
+  the new keys yet; its endpoints appear once it is fetched.
 - A repository that cannot be fetched (or rendered, or one of its includes fetched) keeps its
-  endpoints, noted `stale`, and the error is recorded with the sync run; the other repositories
-  are synced. A sync fails as a whole only when no repository can be fetched.
+  endpoints, noted `stale`, with the roots and render errors it had, and the error is recorded
+  with the sync run; the other repositories are synced. A sync fails as a whole only when no
+  repository can be fetched. A repository that was fetched but could not be rendered is rendered
+  again by the next sync even when no commit changed.
 - Each run records every repository's commit (and its includes' commits): `/api/status` lists them
   per sync run, the inventory header (`header.repos`) lists the commits the endpoints come from,
   and change events carry the commit and URL of their endpoint's repository. A run is skipped when
@@ -119,7 +124,8 @@ helmRepositories: [...]             # shared by all repositories
   not a git commit.
 - `includes` graft a directory of another repository into the checkout before rendering, as a
   Flux GitRepository's `include` does: the `fromPath` directory replaces `toPath`. Included
-  repositories are fetched without credentials into `$WORK_DIR/includes`, and the repository is
+  repositories must be `https://` URLs: they are fetched without credentials into
+  `$WORK_DIR/includes`, and the repository is
   rendered from a copy in `$WORK_DIR/render/<name>`, so the checkout itself is never modified.
 - A Flux Kustomization whose GitRepository is another repository of the inventory is not followed
   and not reported as an error: list what it applies as entry points of that repository. One
@@ -141,7 +147,8 @@ branch from `origin/HEAD` (or `--branch NAME=BRANCH`); `--ssh-key-dir DIR` write
 `sshKeyPath: DIR/NAME/identity`. Entry points are the `manifests/<cluster>/<dir>` kustomizations
 of the known clusters, else the Flux bootstrap roots `clusters/<name>`, else the kustomizations
 under `manifests/` (except `base`) on cluster `tiger`; the includes of the repository's own Flux
-GitRepositories are carried over, fetched over HTTPS.
+GitRepositories that follow a branch are carried over, fetched over HTTPS (one that follows a
+tag, semver range or commit is left out with a warning). Unknown options are an error.
 
 Durations take Go syntax (`90m`, `12h`) or a number of days (`7d`).
 
@@ -151,7 +158,7 @@ Worker environment:
 | --- | --- | --- |
 | `INVENTORY_CONFIG` | (required) | Entry-point file |
 | `GIT_SSH_KEY_PATH` | | Deploy key for cloning the repo (in the multi-repository form, for repositories without `sshKeyPath`). Without `GIT_KNOWN_HOSTS`, GitHub's host key is recorded in `~/.ssh/known_hosts` on first contact; a changed key is refused |
-| `GIT_KNOWN_HOSTS` | | A known_hosts file listing the git servers' host keys (for example a mounted ConfigMap). When set, a host it does not list is refused and the file is never written |
+| `GIT_KNOWN_HOSTS` | | A known_hosts file listing the git servers' host keys (for example a mounted ConfigMap). When set, every ssh fetch (with a deploy key or through the ssh agent) checks against it only: a host it does not list is refused and the file is never written. Listing any one of a host's key types is enough (GitHub's `ssh-ed25519` line alone works): the client offers only the key types the file has for the host |
 | `REPO_PATH` | | Use an existing checkout instead of cloning (local development; single-repository form) |
 | `REPO_PATHS` | | Existing checkouts for the multi-repository form, `name=path,name=path`, used as they are (local development); the other repositories are cloned |
 | `SYNC_INTERVAL` | `10m` | How often to check the repo |

@@ -122,14 +122,17 @@ type RepoState struct {
 	Name   string `json:"name"`
 	URL    string `json:"url"`
 	Branch string `json:"branch"`
-	// Commit is the commit the repository's endpoints come from. When the latest fetch failed it
-	// is the last commit that was rendered (empty if there is none).
+	// Commit is the commit fetched in a sync run. In the inventory header it is the commit the
+	// repository's endpoints come from: the last one rendered when the latest sync could not
+	// fetch or render it (empty if there is none).
 	Commit string `json:"commit,omitzero"`
 	// Error is why the repository could not be fetched or rendered in the sync; its endpoints are
 	// kept as they were.
 	Error string `json:"error,omitzero"`
 	// Includes are the repository's includes with the commits they were rendered at.
 	Includes []IncludeState `json:"includes,omitzero"`
+	// Rendered is set when the sync rendered the repository (its endpoints are from Commit).
+	Rendered bool `json:"-"`
 }
 
 // RepoKey is the endpoint key of a record from a named repository of a multi-repository

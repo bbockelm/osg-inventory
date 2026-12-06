@@ -63,6 +63,9 @@ func writeRepos(ctx context.Context, d *db.DB) error {
 		if !lab {
 			states[1].Commit, states[1].Error = "", "ssh: handshake failed: knownhosts: key mismatch"
 		}
+		for j := range states {
+			states[j].Rendered = states[j].Commit != ""
+		}
 		fingerprint := sync.Fingerprint(states)
 		run, err := d.StartSyncRun(ctx, fingerprint, "cfg", at)
 		if err != nil {

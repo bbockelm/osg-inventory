@@ -367,7 +367,9 @@ func runRepos(ctx context.Context, d *db.DB, deps Deps, cfg model.InventoryConfi
 	if retry <= 0 {
 		retry = DefaultRenderRetry
 	}
-	if last != nil && last.CommitSha == commit && last.ConfigHash == hash && !retryDue(last, deps.Now(), retry) {
+	// A repository fetched but not staged or rendered last time is rendered again even at the same
+	// commits: its failure (a full disk, a transient error) may have gone away.
+	if last != nil && last.CommitSha == commit && last.ConfigHash == hash && last.Unrendered == 0 && !retryDue(last, deps.Now(), retry) {
 		return Result{Skipped: true, Commit: commit, Repos: states}, nil
 	}
 
@@ -378,7 +380,11 @@ func runRepos(ctx context.Context, d *db.DB, deps Deps, cfg model.InventoryConfi
 	}
 	res, err := reposRun(ctx, d, deps, runID, commit, checkouts, states, cfg, now)
 	if err != nil {
-		ferr := d.FinishSyncRun(context.WithoutCancel(ctx), runID, db.SyncRunResult{Status: db.SyncFailed, Error: err.Error()}, deps.Now())
+		bg := context.WithoutCancel(ctx)
+		ferr := errors.Join(
+			d.RecordSyncRunRepos(bg, runID, states),
+			d.FinishSyncRun(bg, runID, db.SyncRunResult{Status: db.SyncFailed, Error: err.Error()}, deps.Now()),
+		)
 		if ferr != nil {
 			return Result{}, fmt.Errorf("%w (and recording the failure: %w)", err, ferr)
 		}
@@ -418,8 +424,7 @@ func reposRun(ctx context.Context, d *db.DB, deps Deps, runID int64, commit stri
 		if len(c.grafts) > 0 {
 			renderPath = deps.StageDir(name)
 			if err := stageCheckout(c.path, renderPath, c.grafts); err != nil {
-				// Its endpoints stay those of the last commit rendered: the header links to that.
-				states[i].Commit, states[i].Error = "", err.Error()
+				states[i].Error = err.Error()
 				kept.Repos = append(kept.Repos, name)
 				continue
 			}
@@ -435,11 +440,12 @@ func reposRun(ctx context.Context, d *db.DB, deps Deps, runID int64, commit stri
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
 			}
-			states[i].Commit, states[i].Error = "", "render: "+err.Error()
+			states[i].Error = "render: " + err.Error()
 			kept.Repos = append(kept.Repos, name)
 			continue
 		}
 		commits[name] = c.commit
+		states[i].Rendered = true
 		for _, rec := range BuildEndpointRecords(rendered) {
 			rec.Key = model.RepoKey(name, rec.Key)
 			rec.Repo = name
@@ -461,6 +467,17 @@ func reposRun(ctx context.Context, d *db.DB, deps Deps, runID int64, commit stri
 	seenKeys := make([]string, len(records))
 	for i, r := range records {
 		seenKeys[i] = r.Key
+	}
+	rootsOK := len(roots) - failed
+	// A repository kept as it was keeps its roots and render errors too, so its endpoints keep
+	// their root origins and source links and its failures stay listed.
+	for _, name := range kept.Repos {
+		prevRoots, prevErrs, err := d.LastRepoSources(ctx, name)
+		if err != nil {
+			return Result{}, err
+		}
+		roots = append(roots, prevRoots...)
+		renderErrs = append(renderErrs, prevErrs...)
 	}
 	cause := db.SyncCause{RunID: runID, Commit: commit, RepoCommits: commits}
 	up, err := d.UpsertEndpointsFor(ctx, cause, records, now)
@@ -496,7 +513,7 @@ func reposRun(ctx context.Context, d *db.DB, deps Deps, runID int64, commit stri
 		return Result{}, err
 	}
 	err = d.FinishSyncRun(ctx, runID, db.SyncRunResult{
-		Status: db.SyncOK, RootsOK: len(roots) - failed, RootsFailed: failed,
+		Status: db.SyncOK, RootsOK: rootsOK, RootsFailed: failed,
 	}, deps.Now())
 	if err != nil {
 		return Result{}, err

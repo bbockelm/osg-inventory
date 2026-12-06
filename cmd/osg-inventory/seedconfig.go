@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -20,29 +21,40 @@ func runSeedConfig(_ context.Context, args []string, stdout, stderr io.Writer) e
 	var repos []string
 	branches := map[string]string{}
 	keyDir := ""
+	bad := func(format string, a ...any) error {
+		_, _ = fmt.Fprintf(stderr, "seed-config: "+format+"\n", a...)
+		return errBadArgs
+	}
 	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "--repo-url" && i+1 < len(args):
-			repoURL = args[i+1]
-			i++
-		case args[i] == "--repo" && i+1 < len(args):
-			repos = append(repos, args[i+1])
-			i++
-		case args[i] == "--branch" && i+1 < len(args):
-			name, branch, ok := strings.Cut(args[i+1], "=")
-			if !ok || branch == "" {
-				_, _ = fmt.Fprintf(stderr, "seed-config: --branch takes NAME=BRANCH, not %q\n", args[i+1])
-				return errBadArgs
+		arg := args[i]
+		if strings.HasPrefix(arg, "--") {
+			if i+1 >= len(args) {
+				return bad("%s needs a value", arg)
 			}
-			branches[name] = branch
 			i++
-		case args[i] == "--ssh-key-dir" && i+1 < len(args):
-			keyDir = args[i+1]
-			i++
-		case strings.HasPrefix(args[i], "--"):
-		case repoPath == "":
-			repoPath = args[i]
+			value := args[i] // #nosec G602 -- i < len(args): checked above
+			switch arg {
+			case "--repo-url":
+				repoURL = value
+			case "--repo":
+				repos = append(repos, value)
+			case "--branch":
+				name, branch, ok := strings.Cut(value, "=")
+				if !ok || name == "" || branch == "" {
+					return bad("--branch takes NAME=BRANCH, not %q", value)
+				}
+				branches[name] = branch
+			case "--ssh-key-dir":
+				keyDir = value
+			default:
+				return bad("unknown option %s", arg)
+			}
+			continue
 		}
+		if repoPath != "" {
+			return bad("unexpected argument %q", arg)
+		}
+		repoPath = arg
 	}
 	if len(repos) > 0 {
 		if repoPath != "" {
@@ -54,9 +66,12 @@ func runSeedConfig(_ context.Context, args []string, stdout, stderr io.Writer) e
 			_, _ = fmt.Fprintln(stderr, "seed-config: "+err.Error())
 			return errBadArgs
 		}
-		text, err := render.SeedReposConfig(seeds, render.DefaultClusters)
+		text, warnings, err := render.SeedReposConfig(seeds, render.DefaultClusters)
 		if err != nil {
 			return err
+		}
+		for _, w := range warnings {
+			_, _ = fmt.Fprintln(stderr, "seed-config: warning: "+w)
 		}
 		_, err = io.WriteString(stdout, text)
 		return err
@@ -84,17 +99,21 @@ func seedRepos(specs []string, branches map[string]string, keyDir string) ([]ren
 	var out []render.SeedRepo
 	seen := map[string]bool{}
 	for _, spec := range specs {
-		parts := strings.SplitN(spec, "=", 3)
-		if len(parts) < 2 || !seedNameRe.MatchString(parts[0]) || parts[1] == "" {
+		name, rest, ok := strings.Cut(spec, "=")
+		if !ok || !seedNameRe.MatchString(name) || rest == "" {
 			return nil, fmt.Errorf("--repo takes NAME=PATH[=URL] with a name of lowercase letters, digits and dashes, not %q", spec)
 		}
-		r := render.SeedRepo{Name: parts[0], Path: parts[1]}
+		dir, url, ok := splitPathURL(rest)
+		if !ok {
+			return nil, fmt.Errorf("--repo %s: no directory %q (give NAME=PATH[=URL])", name, rest)
+		}
+		r := render.SeedRepo{Name: name, Path: dir}
 		if seen[r.Name] {
 			return nil, fmt.Errorf("repository %s is given twice", r.Name)
 		}
 		seen[r.Name] = true
-		if len(parts) == 3 && parts[2] != "" {
-			r.URL = parts[2]
+		if url != "" {
+			r.URL = url
 		} else {
 			u, err := gitsync.OriginURL(r.Path)
 			if err != nil {
@@ -107,11 +126,8 @@ func seedRepos(specs []string, branches map[string]string, keyDir string) ([]ren
 		}
 		r.Branch = branches[r.Name]
 		if r.Branch == "" {
-			b, err := gitsync.RemoteDefaultBranch(r.Path)
-			if err != nil {
-				return nil, err
-			}
-			r.Branch = b
+			// A directory that is not a checkout has no default branch: master is written.
+			r.Branch, _ = gitsync.RemoteDefaultBranch(r.Path)
 		}
 		if keyDir != "" {
 			r.SSHKeyPath = path.Join(keyDir, r.Name, "identity")
@@ -119,6 +135,25 @@ func seedRepos(specs []string, branches map[string]string, keyDir string) ([]ren
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// splitPathURL splits PATH[=URL]: the path is the longest prefix ending before an "=" (or the
+// whole value) that is a directory, so a path or a URL may contain "=" too.
+func splitPathURL(v string) (dir, url string, ok bool) {
+	if isDir(v) {
+		return v, "", true
+	}
+	for i := len(v) - 1; i > 0; i-- {
+		if v[i] == '=' && isDir(v[:i]) {
+			return v[:i], v[i+1:], true
+		}
+	}
+	return "", "", false
+}
+
+func isDir(p string) bool {
+	st, err := os.Stat(p) // #nosec G703 -- a path the operator gave on the command line
+	return err == nil && st.IsDir()
 }
 
 // sshURL writes an scp-style URL (git@github.com:org/repo.git) as ssh://git@github.com/org/repo.git.

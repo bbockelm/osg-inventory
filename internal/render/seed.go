@@ -277,7 +277,9 @@ const seedReposHeader = `# OSG Inventory repositories and entry points.
 // ending in -<name>), or the kustomizations directly under manifests/ (or one level down),
 // except base, on clusters[0]. kubeConfig secrets are looked up in the whole checkout, and the
 // includes of the repository's own Flux GitRepositories are carried over, fetched over HTTPS.
-func SeedReposConfig(repos []SeedRepo, clusters []string) (string, error) {
+// The warnings name includes that could not be carried over.
+func SeedReposConfig(repos []SeedRepo, clusters []string) (string, []string, error) {
+	var warnings []string
 	doc := struct {
 		Repos            []model.RepoSpec       `yaml:"repos"`
 		HelmRepositories []model.HelmRepoConfig `yaml:"helmRepositories"`
@@ -285,15 +287,18 @@ func SeedReposConfig(repos []SeedRepo, clusters []string) (string, error) {
 	for _, r := range repos {
 		eps, err := seedRepoEntrypoints(r.Path, clusters)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		kc, err := seedKubeconfigsUnder(r.Path, "")
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		includes, err := SeedIncludes(r.Path, r.URL)
+		includes, warns, err := SeedIncludes(r.Path, r.URL)
 		if err != nil {
-			return "", err
+			return "", nil, err
+		}
+		for _, w := range warns {
+			warnings = append(warnings, r.Name+": "+w)
 		}
 		branch := r.Branch
 		if branch == "" {
@@ -309,12 +314,12 @@ func SeedReposConfig(repos []SeedRepo, clusters []string) (string, error) {
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
 	if err := enc.Encode(doc); err != nil {
-		return "", fmt.Errorf("encode seed config: %w", err)
+		return "", nil, fmt.Errorf("encode seed config: %w", err)
 	}
 	if err := enc.Close(); err != nil {
-		return "", fmt.Errorf("encode seed config: %w", err)
+		return "", nil, fmt.Errorf("encode seed config: %w", err)
 	}
-	return b.String(), nil
+	return b.String(), warnings, nil
 }
 
 func seedRepoEntrypoints(repoPath string, clusters []string) ([]model.EntryPoint, error) {
@@ -461,12 +466,15 @@ func seedKubeconfigsUnder(repoPath, sub string) (map[string]string, error) {
 
 // SeedIncludes returns the includes of the checkout's Flux GitRepositories that fetch the
 // repository itself (repoURL): each included GitRepository found in the checkout becomes an
-// include of its URL (as HTTPS for GitHub) and branch.
-func SeedIncludes(repoPath, repoURL string) ([]model.RepoInclude, error) {
+// include of its URL (as HTTPS for GitHub) and branch (Flux's default, master, without a ref).
+// One that follows a tag, a semver range, a commit or a ref name cannot be followed by branch:
+// it is left out with a warning, as is one whose URL is not https.
+func SeedIncludes(repoPath, repoURL string) ([]model.RepoInclude, []string, error) {
 	files, err := walkYAML(repoPath, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var warnings []string
 	type gitRepo struct {
 		namespace, name string
 		spec            map[string]any
@@ -513,9 +521,17 @@ func SeedIncludes(repoPath, repoURL string) ([]model.RepoInclude, error) {
 			refSpec, _ := all[i].spec["ref"].(map[string]any)
 			branch, _ := refSpec["branch"].(string)
 			if branch == "" {
+				if other := otherRef(refSpec); other != "" {
+					warnings = append(warnings, fmt.Sprintf("include of GitRepository %s left out: it follows %s, not a branch", refName, other))
+					continue
+				}
 				branch = "master"
 			}
 			in := model.RepoInclude{URL: HTTPSURL(url), Branch: branch}
+			if !strings.HasPrefix(in.URL, "https://") {
+				warnings = append(warnings, fmt.Sprintf("include of GitRepository %s left out: %s is not an https URL", refName, url))
+				continue
+			}
 			in.FromPath, _ = m["fromPath"].(string)
 			if in.ToPath, _ = m["toPath"].(string); in.ToPath == "" {
 				in.ToPath = refName
@@ -528,7 +544,17 @@ func SeedIncludes(repoPath, repoURL string) ([]model.RepoInclude, error) {
 			}
 		}
 	}
-	return out, nil
+	return out, warnings, nil
+}
+
+// otherRef names a GitRepository ref that is not a branch ("tag v1", ...), or "".
+func otherRef(ref map[string]any) string {
+	for _, k := range []string{"tag", "semver", "commit", "name"} {
+		if v, ok := ref[k].(string); ok && v != "" {
+			return k + " " + v
+		}
+	}
+	return ""
 }
 
 var githubSSHRe = regexp.MustCompile(`(?i)^(?:ssh://)?git@github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$`)

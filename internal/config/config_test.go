@@ -170,12 +170,12 @@ func TestParseNamesTheBadField(t *testing.T) {
 		{"repos: [{name: a-1, url: x}]", ""},
 		{"repos: [{name: a, url: x, includes: {}}]", `repos\[0\]\.includes must be a list`},
 		{"repos: [{name: a, url: x, includes: [{toPath: d}]}]", `repos\[0\]\.includes\[0\]\.url is required`},
-		{"repos: [{name: a, url: x, includes: [{url: y}]}]", `repos\[0\]\.includes\[0\]\.toPath is required`},
-		{"repos: [{name: a, url: x, includes: [{url: y, toPath: ../d}]}]", `includes\[0\]\.toPath must be a relative path`},
-		{"repos: [{name: a, url: x, includes: [{url: y, toPath: /d}]}]", `includes\[0\]\.toPath must be a relative path`},
-		{"repos: [{name: a, url: x, includes: [{url: y, toPath: d, fromPath: a/../../b}]}]", `includes\[0\]\.fromPath must be a relative path`},
-		{"repos: [{name: a, url: x, includes: [{url: y, toPath: ./}]}]", `toPath must not be the repository root`},
-		{"repos: [{name: a, url: x, includes: [{url: y, toPath: d/e, fromPath: f}]}]", ""},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\"}]}]", `repos\[0\]\.includes\[0\]\.toPath is required`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: ../d}]}]", `includes\[0\]\.toPath must be a relative path`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: /d}]}]", `includes\[0\]\.toPath must be a relative path`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: d, fromPath: a/../../b}]}]", `includes\[0\]\.fromPath must be a relative path`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: ./}]}]", `toPath must not be the repository root`},
+		{"repos: [{name: a, url: x, includes: [{url: \"https://h/y\", toPath: d/e, fromPath: f}]}]", ""},
 	}
 	for _, c := range cases {
 		_, err := Parse([]byte(c.yaml))

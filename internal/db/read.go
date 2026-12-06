@@ -311,7 +311,7 @@ func (d *DB) GetInventory(ctx context.Context, p model.InventoryParams, now time
 	if len(repos) > 0 {
 		res.Facets.Repos = uniqSorted(repos)
 	}
-	parsed := search.ParseQuery(p.Q)
+	parsed := search.ParseQueryFor(p.Q, len(repos) > 0)
 	if search.HasFilter(parsed, search.FilterEOL) {
 		if err := attachEOLStatuses(ctx, d.sql, filtered); err != nil {
 			return res, fmt.Errorf("inventory: %w", err)

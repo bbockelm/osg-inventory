@@ -2,7 +2,8 @@
 // search gives each endpoint.
 //
 // A query is whitespace-separated terms, all of which must hold. origin:<origin>, eol:<status>
-// and repo:<name> are filter terms (see FilterOrigin, FilterEOL, FilterRepo). Another term shaped like
+// and, in a multi-repository inventory, repo:<name> are filter terms (see FilterOrigin,
+// FilterEOL, FilterRepo). Another term shaped like
 // name<op>version (op one of < <= > >= = != :) is a software term; anything else, including
 // URLs, host:port and dotted names, is free text matched case-insensitively against the
 // endpoint's address, cluster, namespace, key, image, summary, hosts and component names.
@@ -88,14 +89,27 @@ type Result[T any] struct {
 // contain dots or slashes; the caller sends terms with a slash to text.
 var componentTerm = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_+-]*?)(<=|>=|!=|=|<|>|:)(.+)$`)
 
-// filterTerm matches a filter term; the value is lowercased.
-var filterTerm = regexp.MustCompile(`(?i)^(origin|eol|repo):(\S+)$`)
+// filterTerm matches a filter term; the value is lowercased. filterTermRepos adds repo:, a
+// filter only for a multi-repository inventory.
+var (
+	filterTerm      = regexp.MustCompile(`(?i)^(origin|eol):(\S+)$`)
+	filterTermRepos = regexp.MustCompile(`(?i)^(origin|eol|repo):(\S+)$`)
+)
 
-// ParseQuery reads a search box.
-func ParseQuery(q string) model.ParsedQuery {
+// ParseQuery reads a search box of a single-repository inventory: repo:x is a software term,
+// as it has always been.
+func ParseQuery(q string) model.ParsedQuery { return ParseQueryFor(q, false) }
+
+// ParseQueryFor reads a search box; with repos (a multi-repository inventory), repo:<name> is a
+// filter term.
+func ParseQueryFor(q string, repos bool) model.ParsedQuery {
+	filters := filterTerm
+	if repos {
+		filters = filterTermRepos
+	}
 	out := model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{}, Filters: []model.FilterTerm{}}
 	for _, term := range jscompat.Fields(q) {
-		if f := filterTerm.FindStringSubmatch(term); f != nil {
+		if f := filters.FindStringSubmatch(term); f != nil {
 			out.Filters = append(out.Filters, model.FilterTerm{Name: strings.ToLower(f[1]), Value: strings.ToLower(f[2])})
 			continue
 		}

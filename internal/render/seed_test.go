@@ -159,6 +159,21 @@ spec:
     - {repository: {name: upstream}, fromPath: cvmfs-daemonset, toPath: manifests/base/cvmfs-daemonset}
     - {repository: {name: upstream}}
     - {repository: {name: missing}, toPath: x}
+    - {repository: {name: tagged}, toPath: t}
+    - {repository: {name: overssh}, toPath: s}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: tagged, namespace: flux-system}
+spec:
+  ref: {tag: v1.2.0}
+  url: https://github.com/example/tagged.git
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: overssh, namespace: flux-system}
+spec:
+  url: ssh://git@example.org/x.git
 ---
 apiVersion: source.toolkit.fluxcd.io/v1beta2
 kind: GitRepository
@@ -176,13 +191,17 @@ spec:
 		"manifests/apps/three/README":             "x",
 		"manifests/production/hop.yaml":           "spec: {kubeConfig: {secretRef: {name: edge-kubeconfig}}}\n",
 	})
-	text, err := SeedReposConfig([]SeedRepo{
+	text, warnings, err := SeedReposConfig([]SeedRepo{
 		{Name: "flux", Path: flux, URL: "ssh://git@github.com/CHTC/flux-repo.git", Branch: "main", SSHKeyPath: "/k/flux/identity"},
 		{Name: "top", Path: top, URL: "ssh://git@github.com/CHTC/top.git"},
 		{Name: "fixture", Path: fixtureRepo, URL: "ssh://git@github.com/example/fixture-repo.git"},
 	}, []string{"tiger", "path-fiu", "edge"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "flux: include of GitRepository tagged left out: it follows tag v1.2.0") ||
+		!strings.Contains(warnings[1], "overssh left out: ssh://git@example.org/x.git is not an https URL") {
+		t.Errorf("warnings = %q", warnings)
 	}
 	cfg, err := config.Parse([]byte(text))
 	if err != nil {
