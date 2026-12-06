@@ -1,14 +1,13 @@
 # Test, then build the container image and publish it to GitHub Container Registry:
-#   ghcr.io/<owner>/osg-inventory:<version>   from a tag vX.Y.Z (also X.Y)
-#   ghcr.io/<owner>/osg-inventory:main         and :latest, and :sha-<short>, from the main branch
-# Pull requests run the tests and build the image without publishing it.
-# linux/amd64 only: what tiger runs. The Dockerfile also builds arm64 (e.g. on a Mac) for local use.
+#   ghcr.io/<owner>/osg-inventory:main and :sha-<short>, from the main branch.
+# Pull requests run the tests and build the image without publishing it. Release images
+# (:X.Y.Z, :X.Y, :latest) and binaries come from release.yml when a GitHub Release is published.
+# linux/amd64 only here: what tiger runs.
 name: Container image
 
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -114,18 +113,15 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=ref,event=branch
             type=sha,format=short,enable={{is_default_branch}}
-            type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=pr
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: runtime
           platforms: linux/amd64
-          # The version the MCP server reports: X.Y.Z for a release tag, else the branch or pr-N.
+          # The version the MCP server reports: the branch (main) or pr-N.
           # Both go to `make build-embedded` in the Dockerfile's build stage.
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}

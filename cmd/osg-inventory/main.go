@@ -5,6 +5,7 @@
 //	osg-inventory mcp           MCP server on stdio over a database file
 //	osg-inventory seed-config   print an inventory.yaml for a GitOps checkout
 //	osg-inventory auth          manage the MCP authorization server's secrets
+//	osg-inventory version       print the version and commit
 //
 // Configuration comes from the environment, as documented in the README.
 package main
@@ -28,6 +29,7 @@ Commands:
   seed-config   print an inventory.yaml for a GitOps checkout
                 (osg-inventory seed-config <repo> [--repo-url URL])
   auth          rotate-secret: rotate the MCP authorization server's signing secret
+  version       print the version and commit
 `
 
 // errUsage makes main print the usage and exit with status 2.
@@ -45,6 +47,7 @@ var commands = map[string]command{
 	"mcp":         runMCP,
 	"seed-config": runSeedConfig,
 	"auth":        runAuth,
+	"version":     runVersion,
 }
 
 func main() {
@@ -55,6 +58,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "--version" {
+		args = []string{"version"}
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprint(stderr, usage)
 		if len(args) == 0 {
@@ -79,4 +85,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func runVersion(_ context.Context, args []string, stdout, _ io.Writer) error {
+	if len(args) != 0 {
+		return errUsage
+	}
+	_, err := fmt.Fprintf(stdout, "osg-inventory %s (commit %s)\n", version, commit)
+	return err
 }

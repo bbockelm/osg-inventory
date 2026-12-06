@@ -545,15 +545,29 @@ new release takes over the existing volume and database in place.
 
 [`.github/workflows/container.yml`](.github/workflows/container.yml) vets, lints and race-tests the
 Go code, lints, type-checks and builds the UI, runs the test suite in the image's `test` target,
-then publishes a linux/amd64 image to `ghcr.io/djw8605/osg-inventory`. The package is public, so
+then publishes a linux/amd64 image of `main` to `ghcr.io/djw8605/osg-inventory`. The package is public, so
 tiger pulls it without a pull secret. The image is Alpine with the binary, CA certificates, tzdata
 and git.
 
-| Push | Tags |
+| Event | Tags |
 |---|---|
-| tag `vX.Y.Z` | `X.Y.Z`, `X.Y` |
-| branch `main` | `main`, `latest`, `sha-<short>` |
+| GitHub Release `vX.Y.Z` published | `X.Y.Z`, `X.Y`, `latest` (linux/amd64 and linux/arm64) |
+| GitHub prerelease `vX.Y.Z-rc.N` published | `X.Y.Z-rc.N` only |
+| push to `main` | `main`, `sha-<short>` |
 | pull request | built and tested, not published |
 
-To release: tag `main` (`git tag v0.1.1 && git push origin v0.1.1`), wait for the workflow, then
-set the new tag on both containers in `deploy/deployment.yaml` in tiger-osg-config.
+### Releases
+
+Release with a GitHub Release, not by pushing a tag:
+
+```bash
+gh release create v0.3.0 --target <commit on main> --generate-notes
+```
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) then builds that commit and
+publishes the image above (with build provenance and an SBOM) and attaches
+`osg-inventory_X.Y.Z_<os>_<arch>.tar.gz` for linux and darwin on amd64 and arm64 (the binary with
+the web UI embedded, plus this README) and `SHA256SUMS` to the release. The tarballs have GitHub
+build attestations: `gh attestation verify osg-inventory_X.Y.Z_linux_amd64.tar.gz --repo <owner>/osg-inventory`.
+`osg-inventory version` prints the version and commit a binary was built from. Then set the new
+tag on both containers in `deploy/deployment.yaml` in tiger-osg-config.
