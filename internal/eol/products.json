@@ -35,6 +35,7 @@
     "jre": {"noProduct": true, "packages": ["^java-\\d+(\\.\\d+)*-openjdk(-headless)?$", "^openjdk-\\d+-jre(-headless)?$"]},
     "htcondor": {"noProduct": true, "packages": ["^condor$", "^htcondor$"]},
     "condor": {"noProduct": true, "packages": ["^condor$", "^htcondor$"]},
+    "htcondor-ce": {"noProduct": true, "packages": ["^htcondor-ce$"]},
     "xrootd": {"noProduct": true, "packages": ["^xrootd(-server)?$"]},
     "pelican": {"noProduct": true, "packages": ["^pelican(-server)?$", "^osdf-server$"]},
     "frontier-squid": {"noProduct": true, "packages": ["^frontier-squid$"]},

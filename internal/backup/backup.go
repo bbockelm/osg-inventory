@@ -101,7 +101,11 @@ func MakeSnapshot(ctx context.Context, d *db.DB, scratchDir string, now time.Tim
 	if err != nil {
 		return nil, err
 	}
-	js, err := export.JSON(&inv, export.Context{RepoURL: inv.Header.RepoURL, CommitSha: inv.Header.CommitSha})
+	ectx := export.Context{RepoURL: inv.Header.RepoURL, CommitSha: inv.Header.CommitSha}
+	if ectx.TopologyRepoURL, ectx.TopologyCommit, err = d.TopologySource(ctx); err != nil {
+		return nil, err
+	}
+	js, err := export.JSON(&inv, ectx)
 	if err != nil {
 		return nil, err
 	}

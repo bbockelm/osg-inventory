@@ -67,6 +67,8 @@ type WorkerEnv struct {
 	// EOL is set unless EOL_ENABLED is false: the worker keeps an endoflife.date catalogue and
 	// evaluates end-of-life status.
 	EOL *EOLConfig
+	// External is nil when EXTERNAL_ENABLED is false.
+	External *ExternalConfig
 }
 
 // EOLConfig configures the end-of-life evaluation.
@@ -184,6 +186,9 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 		return e, err
 	}
 	if e.Observe, err = loadObserve(getenv); err != nil {
+		return e, err
+	}
+	if e.External, err = loadExternal(getenv); err != nil {
 		return e, err
 	}
 	return e, nil

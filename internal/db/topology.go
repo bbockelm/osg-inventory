@@ -438,7 +438,7 @@ func (d *DB) ListTopologyResourceGroups(ctx context.Context) ([]model.TopologyRe
 func (d *DB) ListTopologyResources(ctx context.Context) ([]model.TopologyResource, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT r.id, r.name, g.name, s.name, f.name, r.topology_id, r.fqdn, r.fqdn_aliases_json,
 		r.description, r.active, r.disabled OR g.disabled, g.production, r.dn, r.tags_json, r.vo_ownership_json,
-		r.allowed_vos_json, r.contacts_json, r.wlcg_json
+		r.allowed_vos_json, r.contacts_json, r.wlcg_json, g.file
 		FROM topology_resources r JOIN topology_resource_groups g ON g.id=r.resource_group_id
 		JOIN topology_sites s ON s.id=g.site_id JOIN topology_facilities f ON f.id=s.facility_id ORDER BY r.name`)
 	if err != nil {
@@ -447,14 +447,16 @@ func (d *DB) ListTopologyResources(ctx context.Context) ([]model.TopologyResourc
 	defer func() { _ = rows.Close() }()
 	out := []model.TopologyResource{}
 	index := map[int64]int{}
+	var files []string
 	for rows.Next() {
 		var r model.TopologyResource
 		var rowID int64
 		var id sql.NullInt64
 		var aliases, tags, voOwn, allowed, contacts string
 		var desc, dn, wlcg sql.NullString
+		var file string
 		if err := rows.Scan(&rowID, &r.Name, &r.ResourceGroup, &r.Site, &r.Facility, &id, &r.FQDN, &aliases, &desc, &r.Active,
-			&r.Disabled, &r.Production, &dn, &tags, &voOwn, &allowed, &contacts, &wlcg); err != nil {
+			&r.Disabled, &r.Production, &dn, &tags, &voOwn, &allowed, &contacts, &wlcg, &file); err != nil {
 			return nil, fmt.Errorf("list topology resources: %w", err)
 		}
 		r.ID, r.Description, r.DN = int64Ptr(id), desc.String, dn.String
@@ -474,17 +476,19 @@ func (d *DB) ListTopologyResources(ctx context.Context) ([]model.TopologyResourc
 		r.Services = []model.TopologyService{}
 		index[rowID] = len(out)
 		out = append(out, r)
+		files = append(files, file)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list topology resources: %w", err)
 	}
-	if err := d.attachServices(ctx, out, index); err != nil {
+	if err := d.attachServices(ctx, out, files, index); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (d *DB) attachServices(ctx context.Context, resources []model.TopologyResource, index map[int64]int) error {
+// attachServices adds the stored services to resources; files are the resources' group files.
+func (d *DB) attachServices(ctx context.Context, resources []model.TopologyResource, files []string, index map[int64]int) error {
 	rows, err := d.sql.QueryContext(ctx,
 		"SELECT resource_id, type, host, port, port_source, uri, hidden, description, details_json FROM topology_services ORDER BY id")
 	if err != nil {
@@ -515,6 +519,7 @@ func (d *DB) attachServices(ctx context.Context, resources []model.TopologyResou
 		s.Resource, s.ResourceGroup, s.Site, s.Facility = r.Name, r.ResourceGroup, r.Site, r.Facility
 		s.Active, s.Disabled, s.Production, s.ResourceFQDN = r.Active, r.Disabled, r.Production, r.FQDN
 		s.VOs = resourceVOs(r)
+		s.File = files[i]
 		r.Services = append(r.Services, s)
 	}
 	return rows.Err()

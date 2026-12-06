@@ -190,6 +190,7 @@ func checkAndStore(ctx context.Context, d *db.DB, deps *Deps, k probeKey, subjec
 		c, err := d.SaveLiveCheck(ctx, db.LiveCheckRecord{
 			LiveCheckKey: db.LiveCheckKey{Source: db.LiveCheckSourceEndpoint, Subject: s, Host: t.Host, Port: t.Port},
 			Probe:        t.Probe, Status: r.Status, ResultJSON: string(b), Hash: hash,
+			Compare: func(prev string) *db.LiveCheckChange { return CompareResults(prev, &r, now) },
 		}, now)
 		if err != nil {
 			return changed, err

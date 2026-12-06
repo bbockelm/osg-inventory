@@ -183,13 +183,17 @@ func TestListTools(t *testing.T) {
 		if !strings.Contains(byName(n).Description, "unverified has no cited evidence") {
 			t.Errorf("%s description lacks the unverified help", n)
 		}
+		if !strings.Contains(byName(n).Description, "external") {
+			t.Errorf("%s description does not mention external endpoints", n)
+		}
 	}
 	schema, _ := json.Marshal(search.InputSchema)
 	eq(t, "search schema", jsonOf(t, string(schema)), jsonOf(t, `{"type":"object","properties":{
 		"query":{"type":"string","description":"Search terms, e.g. `+"`tomcat<9.0.90 osdf`"+`. Empty lists everything."},
 		"cluster":{"type":"string","description":"Exact cluster name (see facets.clusters)."},
 		"namespace":{"type":"string","description":"Exact namespace (see facets.namespaces)."},
-		"type":{"type":"string","description":"Endpoint type: http, tcp, loadbalancer or host."},
+		"type":{"type":"string","description":"Endpoint type: http, tcp, loadbalancer or host (external endpoints are host)."},
+		"origin":{"type":"string","description":"gitops or external; empty lists both."},
 		"limit":{"type":"integer","minimum":1,"maximum":500,"description":"Rows per group (default 50, max 500)."}}}`))
 	if init := c.session.InitializeResult(); !strings.Contains(init.Instructions, "Read-only") || init.ServerInfo.Name != "osg-inventory" {
 		t.Errorf("initialize: %+v", init)
@@ -199,7 +203,7 @@ func TestListTools(t *testing.T) {
 func TestSearchVersionQuery(t *testing.T) {
 	c := setup(t)
 	b := c.call("search_inventory", map[string]any{"query": "tomcat<9.0.90"}).body
-	eq(t, "query", b["query"], jsonOf(t, `{"text":[],"components":[{"name":"tomcat","op":"<","version":"9.0.90"}],"unidentified":[]}`))
+	eq(t, "query", b["query"], jsonOf(t, `{"text":[],"components":[{"name":"tomcat","op":"<","version":"9.0.90"}],"filters":[],"unidentified":[]}`))
 	eq(t, "confirmed", rowKeys(t, get(t, b, "confirmed", "rows")), []string{dbtest.KeyConfirmed})
 	unknown := rowKeys(t, get(t, b, "versionUnknown", "rows"))
 	slices.Sort(unknown)
@@ -336,13 +340,13 @@ func TestSoftwareVersions(t *testing.T) {
 		vs = append(vs, v.(map[string]any)["version"])
 	}
 	eq(t, "versions", vs, []any{"9.0.85", "9.0.80"})
-	eq(t, "9.0.85", get(t, b, "versions", 0, "endpoints"), jsonOf(t, `[{"key":"`+dbtest.KeyConfirmed+`","address":"https://a.example.org",
+	eq(t, "9.0.85", get(t, b, "versions", 0, "endpoints"), jsonOf(t, `[{"key":"`+dbtest.KeyConfirmed+`","origin":"gitops","address":"https://a.example.org",
 		"cluster":"tiger","namespace":"osg","container":"app","confidence":"high","unverified":false,"confirmed":true}]`))
 	v80 := get(t, b, "versions", 1, "endpoints", 0).(map[string]any)
 	eq(t, "9.0.80", []any{v80["key"], v80["unverified"], v80["confirmed"]}, []any{dbtest.KeyUnverified, true, false})
 	eq(t, "versionUnknown", rowKeys(t, b["versionUnknown"]), []string{dbtest.KeyNoVersion})
 	eq(t, "reason", get(t, b, "versionUnknown", 0, "reason"), "no version found (app)")
-	eq(t, "notChecked", b["notChecked"], jsonOf(t, `[{"key":"`+dbtest.KeyUnscanned+`","address":"d.example.org","cluster":"edge",
+	eq(t, "notChecked", b["notChecked"], jsonOf(t, `[{"key":"`+dbtest.KeyUnscanned+`","origin":"gitops","address":"d.example.org","cluster":"edge",
 		"namespace":"svc","image":"docker.io/library/tomcat:9"}]`))
 	if _, has := b["similar"]; has {
 		t.Error("an identified name has similar")

@@ -1,7 +1,8 @@
 // Package search implements the inventory's query language and the three-way verdict a software
 // search gives each endpoint.
 //
-// A query is whitespace-separated terms, all of which must hold. A term shaped like
+// A query is whitespace-separated terms, all of which must hold. origin:<origin> and
+// eol:<status> are filter terms (see FilterOrigin, FilterEOL). Another term shaped like
 // name<op>version (op one of < <= > >= = != :) is a software term; anything else, including
 // URLs, host:port and dotted names, is free text matched case-insensitively against the
 // endpoint's address, cluster, namespace, key, image, summary, hosts and component names.
@@ -17,8 +18,19 @@ import (
 	"github.com/djw8605/osg-inventory/internal/versions"
 )
 
+// Filter terms: name:value terms that filter on a property of the endpoint, not its software.
+const (
+	// FilterOrigin keeps endpoints of one origin: origin:gitops or origin:external.
+	FilterOrigin = "origin"
+	// FilterEOL keeps endpoints with an end-of-life evaluation of a status: eol:yes (or eol:eol),
+	// eol:approaching, eol:unknown, eol:supported, eol:distro-supported.
+	FilterEOL = "eol"
+)
+
 // Row is what the search looks at in an endpoint.
 type Row struct {
+	// Origin is model.OriginGitOps or model.OriginExternal ("" counts as GitOps).
+	Origin       string
 	Address      string
 	Cluster      string
 	Namespace    string
@@ -30,11 +42,15 @@ type Row struct {
 	Scanned    *bool
 	Hosts      []string
 	Components []model.Component
+	// EOLStatuses are the statuses of the endpoint's end-of-life evaluations.
+	EOLStatuses []string
 }
 
 // ViewRow is the Row of an EndpointView.
 func ViewRow(v *model.EndpointView) Row {
 	r := Row{
+		Origin:       v.Origin,
+		EOLStatuses:  v.EOLStatuses,
 		Address:      v.Address,
 		Cluster:      v.Cluster,
 		Namespace:    v.Namespace,
@@ -67,10 +83,17 @@ type Result[T any] struct {
 // contain dots or slashes; the caller sends terms with a slash to text.
 var componentTerm = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_+-]*?)(<=|>=|!=|=|<|>|:)(.+)$`)
 
+// filterTerm matches a filter term; the value is lowercased.
+var filterTerm = regexp.MustCompile(`(?i)^(origin|eol):(\S+)$`)
+
 // ParseQuery reads a search box.
 func ParseQuery(q string) model.ParsedQuery {
-	out := model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{}}
+	out := model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{}, Filters: []model.FilterTerm{}}
 	for _, term := range jscompat.Fields(q) {
+		if f := filterTerm.FindStringSubmatch(term); f != nil {
+			out.Filters = append(out.Filters, model.FilterTerm{Name: strings.ToLower(f[1]), Value: strings.ToLower(f[2])})
+			continue
+		}
 		var m []string
 		if !strings.Contains(term, "/") {
 			m = componentTerm.FindStringSubmatch(term)
@@ -82,6 +105,29 @@ func ParseQuery(q string) model.ParsedQuery {
 		}
 	}
 	return out
+}
+
+// HasFilter reports whether q has a filter term named name.
+func HasFilter(q model.ParsedQuery, name string) bool {
+	return slices.ContainsFunc(q.Filters, func(f model.FilterTerm) bool { return f.Name == name })
+}
+
+func filterMatches(r *Row, f model.FilterTerm) bool {
+	switch f.Name {
+	case FilterOrigin:
+		origin := r.Origin
+		if origin == "" {
+			origin = model.OriginGitOps
+		}
+		return origin == f.Value
+	case FilterEOL:
+		status := f.Value
+		if status == "yes" {
+			status = "eol"
+		}
+		return slices.Contains(r.EOLStatuses, status)
+	}
+	return false
 }
 
 func textMatches(r *Row, term string) bool {
@@ -179,6 +225,11 @@ func Filter[T any](rows []T, q model.ParsedQuery, toRow func(*T) Row) Result[T] 
 rows:
 	for i := range rows {
 		r := &views[i]
+		for _, f := range q.Filters {
+			if !filterMatches(r, f) {
+				continue rows
+			}
+		}
 		for _, t := range q.Text {
 			if !textMatches(r, t) {
 				continue rows

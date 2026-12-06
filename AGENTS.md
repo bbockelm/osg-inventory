@@ -16,6 +16,7 @@ internal/scan/       image catalogue (go-containerregistry, syft), evidence, LLM
 internal/dtrack/     Dependency-Track BOMs and push
 internal/backup/     S3 snapshots of the database
 internal/worker/     the worker's loops and startup housekeeping
+internal/external/   external endpoints: OSG Topology services and observed services, reconciled
 internal/search/     the query language (`tomcat<9.0.90`) and filtering
 internal/versions/   version parsing and comparison
 internal/export/     CSV/JSON export

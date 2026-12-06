@@ -225,17 +225,32 @@ type Backend struct {
 	Unresolved string            `json:"unresolved,omitzero"`
 }
 
-// EndpointDetail is the reachable surface of an endpoint.
+// EndpointDetail is the reachable surface of an endpoint. Topology and Observed are set only on
+// external endpoints (see Origin).
 type EndpointDetail struct {
-	Hosts []string   `json:"hosts"`
-	Paths []string   `json:"paths"`
-	Ports []PortInfo `json:"ports"`
-	TLS   bool       `json:"tls"`
+	Hosts    []string          `json:"hosts"`
+	Paths    []string          `json:"paths"`
+	Ports    []PortInfo        `json:"ports"`
+	TLS      bool              `json:"tls"`
+	Topology *ExternalTopology `json:"topology,omitempty"`
+	Observed *ExternalObserved `json:"observed,omitempty"`
 }
 
-// EndpointRecord is an endpoint as a sync derives it from the rendered manifests.
+// Endpoint origins: where an endpoint comes from.
+const (
+	// OriginGitOps endpoints are derived from the GitOps repository by a sync.
+	OriginGitOps = "gitops"
+	// OriginExternal endpoints are OSG services registered in OSG Topology or observed
+	// advertising themselves (see internal/external).
+	OriginExternal = "external"
+)
+
+// EndpointRecord is an endpoint as a sync derives it from the rendered manifests, or as the
+// external reconcile derives it from OSG Topology and observations.
 type EndpointRecord struct {
-	Key        string       `json:"key"`
+	Key string `json:"key"`
+	// Origin is OriginGitOps or OriginExternal; the database stores "" as OriginGitOps.
+	Origin     string       `json:"origin"`
 	Cluster    string       `json:"cluster"`
 	Namespace  string       `json:"namespace"`
 	SourceKind string       `json:"sourceKind"`

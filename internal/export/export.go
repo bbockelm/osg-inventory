@@ -11,10 +11,14 @@ import (
 	"github.com/djw8605/osg-inventory/internal/versions"
 )
 
-// Context locates sources in the GitOps repository for links.
+// Context locates sources in the GitOps repository (and, for external endpoints, the OSG
+// Topology repository) for links.
 type Context struct {
 	RepoURL   string
 	CommitSha string
+	// TopologyRepoURL and TopologyCommit locate external endpoints' Topology files.
+	TopologyRepoURL string
+	TopologyCommit  string
 }
 
 var (
@@ -56,7 +60,17 @@ func GitHubCommitURL(repoURL, sha string) string {
 
 // SourceURL is where an endpoint's manifests live: a GitHub link when the repository allows,
 // else the source path. Endpoints of a HelmRelease link to the root the release was found in.
+// An external endpoint links to its Topology file, or gives its observation source
+// ("observe:pelican").
 func SourceURL(ep *model.EndpointView, ctx Context) string {
+	if ep.Origin == model.OriginExternal {
+		if ctx.TopologyRepoURL != "" && ctx.TopologyCommit != "" && strings.HasPrefix(ep.SourcePath, "topology/") {
+			if u := GitHubTreeURL(ctx.TopologyRepoURL, ctx.TopologyCommit, ep.SourcePath); u != "" {
+				return u
+			}
+		}
+		return ep.SourcePath
+	}
 	p := ep.SourcePath
 	if strings.HasPrefix(p, "helmrelease:") {
 		p = ep.RootParent
@@ -132,7 +146,7 @@ func cell(v string) string {
 // Columns are the CSV export's columns.
 var Columns = []string{
 	"verdict", "address", "hosts", "ports", "type", "cluster", "namespace", "software", "matched",
-	"confidence", "evidence", "image", "source", "scanned_at", "model", "notes",
+	"confidence", "evidence", "image", "source", "scanned_at", "model", "notes", "origin",
 }
 
 func deref(s *string) string {
@@ -173,6 +187,7 @@ func CSV(inv *model.InventoryResult, ctx Context) string {
 				deref(ep.ScannedAt),
 				deref(ep.Model),
 				strings.Join(ep.Notes, "; "),
+				originOf(ep),
 			}
 			b.WriteString(joinMap(fields, ",", cell))
 			b.WriteString("\r\n")
@@ -192,9 +207,19 @@ type Software struct {
 	Container  string           `json:"container"`
 }
 
+// originOf is the endpoint's origin, GitOps when unset.
+func originOf(ep *model.EndpointView) string {
+	if ep.Origin == "" {
+		return model.OriginGitOps
+	}
+	return ep.Origin
+}
+
 // Row is one endpoint as the JSON export (and the Dependency-Track push) gives it.
 type Row struct {
-	Key       string             `json:"key"`
+	Key string `json:"key"`
+	// Origin is gitops or external.
+	Origin    string             `json:"origin"`
 	Address   string             `json:"address"`
 	Hosts     []string           `json:"hosts"`
 	Ports     []model.PortInfo   `json:"ports"`
@@ -223,6 +248,7 @@ func nonNil[T any](s []T) []T {
 func JSONRow(ep *model.EndpointView, ctx Context) Row {
 	r := Row{
 		Key:       ep.Key,
+		Origin:    originOf(ep),
 		Address:   ep.Address,
 		Hosts:     nonNil(ep.Detail.Hosts),
 		Ports:     nonNil(ep.Detail.Ports),

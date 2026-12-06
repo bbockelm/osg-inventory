@@ -50,14 +50,23 @@ type Options struct {
 }
 
 const queryHelp = "Space-separated terms, all must match (AND). `name<op>version` filters software, op one of " +
-	"= != < <= > >= : (`:` is a prefix: nginx:1.25 is any 1.25.x), e.g. tomcat<9.0.90, pelican>=7.10. " +
+	"= != < <= > >= : (`:` is a prefix: nginx:1.25 is any 1.25.x), e.g. tomcat<9.0.90, pelican>=7.10, htcondor-ce<25. " +
+	"`origin:gitops` or `origin:external` keeps endpoints of one origin; `eol:yes`, `eol:approaching` or `eol:unknown` " +
+	"keeps endpoints with an end-of-life evaluation of that status (see eol_report). " +
 	"Any other term matches address, host, cluster, namespace, image, summary or software name."
+
+const externalHelp = "Endpoints have an origin: gitops (defined in OSG's GitOps repository; versions found by reading " +
+	"container images) or external (OSG services registered in OSG Topology or advertising themselves to the HTCondor-CE " +
+	"collector, the OSPool central manager or the Pelican director; cluster \"external\", namespace the Topology site or " +
+	"\"unregistered\", versions as the service advertises them, scan model \"observe\")."
 
 const unverifiedHelp = "A version marked unverified has no cited evidence; unverified and low-confidence versions count as version unknown."
 
 // Instructions are the server instructions an MCP client shows its model.
 const Instructions = "Read-only view of the OSG inventory: every externally reachable endpoint defined in OSG's GitOps " +
-	"repository and the software versions behind it, found by reading container images. " +
+	"repository and the software versions behind it, found by reading container images, plus the external OSG services " +
+	"(CEs, access points, Pelican origins and caches, Squids, ...) that OSG Topology registers or that advertise their " +
+	"versions. " + externalHelp + " " +
 	"Start with search_inventory; use get_endpoint for evidence, software_versions for one product " +
 	"across the inventory, inventory_status for sync and scan health, recent_changes for what changed and when. " +
 	"exposure_checks has live DNS/TLS/HTTP checks of the endpoints and eol_report their end-of-life status. " +
@@ -101,7 +110,7 @@ func NewServer(src Source, opts Options) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "search_inventory",
 		Title: "Search the inventory",
-		Description: "Search endpoints like the inventory web page. " + queryHelp +
+		Description: "Search endpoints like the inventory web page, GitOps and external alike. " + queryHelp + " " + externalHelp +
 			" With a software term, results split into confirmed (a trusted version satisfies it), versionUnknown " +
 			"(runs it, version missing or not trusted) and notChecked (never scanned, image or name mentions it); " +
 			"without one, all matching endpoints are listed. query.unidentified names software no scan has found. " +
@@ -112,13 +121,14 @@ func NewServer(src Source, opts Options) *sdk.Server {
 				"query":     str("Search terms, e.g. `tomcat<9.0.90 osdf`. Empty lists everything."),
 				"cluster":   str("Exact cluster name (see facets.clusters)."),
 				"namespace": str("Exact namespace (see facets.namespaces)."),
-				"type":      str("Endpoint type: http, tcp, loadbalancer or host."),
+				"type":      str("Endpoint type: http, tcp, loadbalancer or host (external endpoints are host)."),
+				"origin":    str("gitops or external; empty lists both."),
 				"limit": {
 					Type: "integer", Minimum: &minLimit, Maximum: &maxLimit,
 					Description: fmt.Sprintf("Rows per group (default %d, max %d).", DefaultLimit, MaxLimit),
 				},
 			},
-			PropertyOrder: []string{"query", "cluster", "namespace", "type", "limit"},
+			PropertyOrder: []string{"query", "cluster", "namespace", "type", "origin", "limit"},
 		},
 		Annotations: readOnly(),
 	}, t.searchInventory)
@@ -128,7 +138,9 @@ func NewServer(src Source, opts Options) *sdk.Server {
 		Title: "Get one endpoint",
 		Description: "One endpoint in full by key (from search_inventory): every software component with its evidence, " +
 			"confidence and unverified flag, the scan time and model, the last scan error, and the backing " +
-			"workloads (images, commands, ports). " + unverifiedHelp,
+			"workloads (images, commands, ports). For an external endpoint (key external/...), topology lists the " +
+			"OSG Topology services behind it and observed the latest observation (OS, advertised software, last seen). " +
+			unverifiedHelp,
 		InputSchema: &jsonschema.Schema{
 			Type:       "object",
 			Properties: map[string]*jsonschema.Schema{"key": nonEmptyStr("Endpoint key, e.g. tiger/osg/Ingress/web/web.example.org.")},
@@ -142,7 +154,8 @@ func NewServer(src Source, opts Options) *sdk.Server {
 		Title: "Versions of one piece of software",
 		Description: "Every version of one piece of software across the inventory (newest first) and the endpoints " +
 			"running each, plus endpoints running it with no version (versionUnknown) and unscanned endpoints " +
-			"whose image or name mentions it (notChecked). Each endpoint carries confidence and unverified. " + unverifiedHelp,
+			"whose image or name mentions it (notChecked). Each endpoint carries confidence and unverified, and its origin: " +
+			"external endpoints report the versions OSG services advertise (htcondor-ce, htcondor, pelican). " + unverifiedHelp,
 		InputSchema: &jsonschema.Schema{
 			Type:       "object",
 			Properties: map[string]*jsonschema.Schema{"name": nonEmptyStr("Software name as search_inventory uses it, e.g. tomcat, nginx, pelican.")},
@@ -201,6 +214,7 @@ type searchInput struct {
 	Cluster   string `json:"cluster,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 	Type      string `json:"type,omitempty"`
+	Origin    string `json:"origin,omitempty"`
 	Limit     *int   `json:"limit,omitempty"`
 }
 
@@ -216,6 +230,7 @@ type compactSoftware struct {
 // digests.
 type compactRow struct {
 	Key       string             `json:"key"`
+	Origin    string             `json:"origin"`
 	Address   string             `json:"address"`
 	Hosts     []string           `json:"hosts"`
 	Ports     []model.PortInfo   `json:"ports"`
@@ -237,7 +252,7 @@ func compact(ep *model.EndpointView, ctx export.Context) compactRow {
 		sw[i] = compactSoftware{Name: c.Name, Version: c.Version, Role: c.Role, Confidence: c.Confidence, Unverified: c.Unverified}
 	}
 	return compactRow{
-		Key: r.Key, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
+		Key: r.Key, Origin: r.Origin, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
 		Namespace: r.Namespace, Summary: r.Summary, Software: sw, Image: r.Image, Source: r.Source,
 		ScannedAt: r.ScannedAt, Notes: r.Notes,
 	}
@@ -275,11 +290,16 @@ func (t *tools) searchInventory(ctx context.Context, _ *sdk.CallToolRequest, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	inv, err := d.GetInventory(ctx, model.InventoryParams{Q: in.Query, Cluster: in.Cluster, Namespace: in.Namespace, Type: in.Type}, t.now())
+	inv, err := d.GetInventory(ctx, model.InventoryParams{
+		Q: in.Query, Cluster: in.Cluster, Namespace: in.Namespace, Type: in.Type, Origin: in.Origin,
+	}, t.now())
 	if err != nil {
 		return nil, nil, err
 	}
 	ectx := export.Context{RepoURL: inv.Header.RepoURL, CommitSha: inv.Header.CommitSha}
+	if ectx.TopologyRepoURL, ectx.TopologyCommit, err = d.TopologySource(ctx); err != nil {
+		return nil, nil, err
+	}
 	n := DefaultLimit
 	if in.Limit != nil {
 		n = *in.Limit
@@ -309,6 +329,7 @@ type keyInput struct {
 // evidence, plus the scan bookkeeping and the (slimmed) backend.
 type endpointOutput struct {
 	Key           string             `json:"key"`
+	Origin        string             `json:"origin"`
 	Address       string             `json:"address"`
 	Hosts         []string           `json:"hosts"`
 	Ports         []model.PortInfo   `json:"ports"`
@@ -338,6 +359,9 @@ type endpointOutput struct {
 	FirstSeen     string             `json:"firstSeen"`
 	LastSeen      string             `json:"lastSeen"`
 	Backend       model.Backend      `json:"backend"`
+	// Topology and Observed describe an external endpoint.
+	Topology *model.ExternalTopology `json:"topology,omitempty"`
+	Observed *model.ExternalObserved `json:"observed,omitempty"`
 }
 
 func nonNil[T any](s []T) []T {
@@ -364,7 +388,8 @@ func exportContext(ctx context.Context, d *db.DB) (export.Context, error) {
 	if last != nil {
 		c.CommitSha = last.CommitSha
 	}
-	return c, nil
+	c.TopologyRepoURL, c.TopologyCommit, err = d.TopologySource(ctx)
+	return c, err
 }
 
 func (t *tools) getEndpoint(ctx context.Context, _ *sdk.CallToolRequest, in keyInput) (*sdk.CallToolResult, any, error) {
@@ -389,7 +414,7 @@ func (t *tools) getEndpoint(ctx context.Context, _ *sdk.CallToolRequest, in keyI
 	full := model.SlimEndpoint(all[i])
 	r := export.JSONRow(&full, ectx)
 	return text(endpointOutput{
-		Key: r.Key, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
+		Key: r.Key, Origin: r.Origin, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
 		Namespace: r.Namespace, Summary: r.Summary, Software: nonNil(full.Components), Image: r.Image,
 		Digests: r.Digests, Source: r.Source, ScannedAt: r.ScannedAt, Model: r.Model, Notes: r.Notes,
 		Paths: nonNil(full.Detail.Paths), TLS: full.Detail.TLS, SourceKind: full.SourceKind,
@@ -397,6 +422,7 @@ func (t *tools) getEndpoint(ctx context.Context, _ *sdk.CallToolRequest, in keyI
 		Scanned: full.Scanned, LastScannedAt: full.LastScannedAt, LastScanError: full.LastScanError,
 		ScanFailures: full.ScanFailures, NextScanAt: full.NextScanAt, NeedsRescan: full.NeedsRescan,
 		FirstSeen: full.FirstSeen, LastSeen: full.LastSeen, Backend: full.Backend,
+		Topology: full.Detail.Topology, Observed: full.Detail.Observed,
 	})
 }
 
@@ -407,13 +433,18 @@ type nameInput struct {
 // brief identifies an endpoint in software_versions.
 type brief struct {
 	Key       string `json:"key"`
+	Origin    string `json:"origin"`
 	Address   string `json:"address"`
 	Cluster   string `json:"cluster"`
 	Namespace string `json:"namespace"`
 }
 
 func briefOf(ep *model.EndpointView) brief {
-	return brief{Key: ep.Key, Address: ep.Address, Cluster: ep.Cluster, Namespace: ep.Namespace}
+	origin := ep.Origin
+	if origin == "" {
+		origin = model.OriginGitOps
+	}
+	return brief{Key: ep.Key, Origin: origin, Address: ep.Address, Cluster: ep.Cluster, Namespace: ep.Namespace}
 }
 
 type versionedEndpoint struct {

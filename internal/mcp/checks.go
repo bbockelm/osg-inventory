@@ -48,7 +48,8 @@ func addExposureChecks(s *sdk.Server, t *tools) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "exposure_checks",
 		Title: "Live checks of exposed endpoints",
-		Description: "Latest live network checks of the inventory's endpoints (when the worker runs them): DNS, TCP " +
+		Description: "Latest live network checks of the inventory's endpoints, external ones included (when the worker runs " +
+			"them; external services get TLS and HTTP on Pelican HTTPS ports and a TCP connect elsewhere): DNS, TCP " +
 			"connect, TLS (negotiated version, certificate subject/SANs/issuer/notAfter, chain trust, host name match, " +
 			"whether TLS 1.0/1.1 are still accepted) and HTTP GET / (status, redirect target, Server/X-Powered-By " +
 			"headers, HSTS). Each check lists findings: " + strings.Join(livecheck.Findings, ", ") + ". " +

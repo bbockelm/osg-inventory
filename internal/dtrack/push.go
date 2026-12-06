@@ -476,9 +476,16 @@ func Push(ctx context.Context, d *db.DB, deps PushDeps) (*PushSummary, error) {
 		return nil, err
 	}
 	ectx := export.Context{RepoURL: deref(repoURL), CommitSha: inv.Header.CommitSha}
-	eps := make([]export.Row, len(inv.Rows))
+	// External endpoints (OSG services outside the GitOps repository) have no image or SBOM;
+	// Dependency-Track only gets the GitOps inventory.
+	eps := make([]export.Row, 0, len(inv.Rows))
 	for i := range inv.Rows {
-		eps[i] = export.JSONRow(&inv.Rows[i], ectx)
+		if inv.Rows[i].Origin != model.OriginExternal {
+			eps = append(eps, export.JSONRow(&inv.Rows[i], ectx))
+		}
+	}
+	if len(eps) == 0 {
+		return nil, nil
 	}
 	names := ProjectNames(eps)
 	summary := &PushSummary{Endpoints: len(eps)}

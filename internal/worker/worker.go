@@ -19,6 +19,7 @@ import (
 	"github.com/djw8605/osg-inventory/internal/db"
 	"github.com/djw8605/osg-inventory/internal/dtrack"
 	"github.com/djw8605/osg-inventory/internal/eol"
+	"github.com/djw8605/osg-inventory/internal/external"
 	"github.com/djw8605/osg-inventory/internal/livecheck"
 	"github.com/djw8605/osg-inventory/internal/model"
 	"github.com/djw8605/osg-inventory/internal/observe"
@@ -163,6 +164,15 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 		}
 	}
+	if w.Env.External == nil {
+		n, err := external.RemoveAll(ctx, d, w.Now())
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			w.Log.Info("external.disabled", "removed", n)
+		}
+	}
 
 	var wg sync.WaitGroup
 	start := func(f func()) {
@@ -217,6 +227,15 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	if tc := w.Env.Topology; tc != nil {
 		start(func() { Loop(ctx, tc.Interval, w.topologyStep(d, tc), w.onTopologyError(ctx, d)) })
+	}
+	if ex := w.Env.External; ex != nil {
+		start(func() {
+			Loop(ctx, ex.Interval, w.externalStep(d), func(err error) {
+				if ctx.Err() == nil {
+					w.Log.Error("external.error", "error", errMsg(err))
+				}
+			})
+		})
 	}
 	if ob := w.Env.Observe; ob != nil {
 		runner := observe.New(ob, observe.Deps{Collector: w.ObserveCollector, HTTP: w.HTTP, Now: w.Now, Log: w.Log})

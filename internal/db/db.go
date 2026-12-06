@@ -27,7 +27,7 @@ import (
 )
 
 // SchemaVersion is the user_version the migrations bring a database to.
-const SchemaVersion = 8
+const SchemaVersion = 9
 
 const schemaV1 = `
 CREATE TABLE sync_runs (
@@ -318,6 +318,14 @@ CREATE TABLE startd_census (
 CREATE INDEX startd_census_poll ON startd_census(poll_id);
 `
 
+// schemaOrigin records where each endpoint comes from: the GitOps sync (gitops) or the
+// reconcile of OSG Topology and observed services (external). Each writer only removes or notes
+// endpoints of its own origin.
+const schemaOrigin = `
+ALTER TABLE endpoints ADD COLUMN origin TEXT NOT NULL DEFAULT 'gitops';
+CREATE INDEX endpoints_origin ON endpoints(origin);
+`
+
 // ErrNoDatabase is returned (wrapped) by OpenReadOnly when the file does not exist yet: the
 // worker has not created it. It matches fs.ErrNotExist too.
 var ErrNoDatabase = fmt.Errorf("no inventory database: %w", fs.ErrNotExist)
@@ -426,7 +434,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents, schemaTopology, schemaObserve, schemaLiveChecks, schemaEOL}
+	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents, schemaTopology, schemaObserve, schemaLiveChecks, schemaEOL, schemaOrigin}
 	for i, stmt := range steps {
 		target := i + 1
 		if version >= target {

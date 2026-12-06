@@ -36,6 +36,8 @@ func addEOLTools(s *sdk.Server, t *tools) {
 		Name:  "eol_report",
 		Title: "End-of-life report",
 		Description: "End-of-life status of the operating systems and software the scans found, per endpoint and container, " +
+			"including external endpoints (the OS an OSG service reports, e.g. AlmaLinux9, and the versions it advertises; " +
+			"htcondor, htcondor-ce and pelican have no endoflife.date lifecycle and stay unknown), " +
 			"with counts per status and groups per product release (how many endpoints run each). " + eolHelp +
 			" Items come eol first; reason explains each verdict.",
 		InputSchema: &jsonschema.Schema{

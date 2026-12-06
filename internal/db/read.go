@@ -41,16 +41,18 @@ func header(ctx context.Context, q querier, now time.Time) (model.InventoryHeade
 	default:
 		h.CommitSha, h.SyncedAt = commit.String, finished.String
 	}
-	var scanned, queued, notScannable sql.NullInt64
+	var scanned, queued, notScannable, external sql.NullInt64
 	err = q.QueryRowContext(ctx, `SELECT count(*) AS total,
               sum(current_scan_id IS NOT NULL) AS scanned,
               sum(primary_image IS NOT NULL AND (next_scan_at IS NULL OR next_scan_at <= ?)) AS queued,
-              sum(primary_image IS NULL) AS not_scannable
-       FROM endpoints WHERE removed_at IS NULL`, model.FormatTime(now)).Scan(&h.Total, &scanned, &queued, &notScannable)
+              sum(CASE WHEN origin = 'external' THEN current_scan_id IS NULL ELSE primary_image IS NULL END) AS not_scannable,
+              sum(origin = 'external') AS external
+       FROM endpoints WHERE removed_at IS NULL`, model.FormatTime(now)).Scan(&h.Total, &scanned, &queued, &notScannable, &external)
 	if err != nil {
 		return h, err
 	}
 	h.Scanned, h.Queued, h.NotScannable = int(scanned.Int64), int(queued.Int64), int(notScannable.Int64)
+	h.External = int(external.Int64)
 	run, err := latestRunID(ctx, q)
 	if err != nil {
 		return h, err
@@ -207,6 +209,27 @@ func listEndpointViews(ctx context.Context, q querier) ([]model.EndpointView, er
 	return nonNil(views), nil
 }
 
+// attachEOLStatuses fills the EOLStatuses of views from the stored end-of-life evaluations.
+func attachEOLStatuses(ctx context.Context, q querier, views []model.EndpointView) error {
+	byID := map[int64][]string{}
+	err := scanAll(ctx, q, "SELECT DISTINCT endpoint_id, status FROM eol_evaluations ORDER BY endpoint_id, status", nil, func(s scanner) error {
+		var id int64
+		var status string
+		if err := s.Scan(&id, &status); err != nil {
+			return err
+		}
+		byID[id] = append(byID[id], status)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("eol statuses: %w", err)
+	}
+	for i := range views {
+		views[i].EOLStatuses = byID[views[i].ID]
+	}
+	return nil
+}
+
 // uniqSorted dedupes and sorts in JavaScript's default sort order.
 func uniqSorted(xs []string) []string {
 	out := []string{}
@@ -265,7 +288,7 @@ func (d *DB) GetInventory(ctx context.Context, p model.InventoryParams, now time
 			software = append(software, c.Name)
 		}
 		if (p.Cluster == "" || r.Cluster == p.Cluster) && (p.Namespace == "" || r.Namespace == p.Namespace) &&
-			(p.Type == "" || string(r.Type) == p.Type) {
+			(p.Type == "" || string(r.Type) == p.Type) && (p.Origin == "" || r.Origin == p.Origin) {
 			filtered = append(filtered, *r)
 		}
 	}
@@ -276,8 +299,13 @@ func (d *DB) GetInventory(ctx context.Context, p model.InventoryParams, now time
 		Software:   uniqSorted(software),
 	}
 	parsed := search.ParseQuery(p.Q)
+	if search.HasFilter(parsed, search.FilterEOL) {
+		if err := attachEOLStatuses(ctx, d.sql, filtered); err != nil {
+			return res, fmt.Errorf("inventory: %w", err)
+		}
+	}
 	found := search.FilterViews(filtered, parsed)
-	res.Query = model.QueryView{Text: parsed.Text, Components: parsed.Components, Unidentified: found.Unidentified}
+	res.Query = model.QueryView{Text: parsed.Text, Components: parsed.Components, Filters: parsed.Filters, Unidentified: found.Unidentified}
 	res.Rows, res.VersionUnknown, res.NotChecked = found.Matches, found.VersionUnknown, found.NotChecked
 	if res.Header, err = header(ctx, d.sql, now); err != nil {
 		return res, fmt.Errorf("inventory header: %w", err)
@@ -389,6 +417,9 @@ func (d *DB) status(ctx context.Context, now time.Time) (model.StatusView, error
 			return st, err
 		}
 		st.Backup = b
+	}
+	if st.External, err = externalLastRun(ctx, q); err != nil {
+		return st, err
 	}
 	return st, nil
 }

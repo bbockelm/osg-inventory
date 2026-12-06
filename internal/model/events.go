@@ -22,12 +22,20 @@ const (
 	EventComponentRemoved = "component_removed"
 	// EventVersionChanged: a component's version differs from the previous scan's.
 	EventVersionChanged = "version_changed"
+	// EventCheckChanged: a live check's status or findings differ from its previous result.
+	EventCheckChanged = "check_changed"
+	// EventEOLChanged: an end-of-life evaluation's status differs from the previous one.
+	EventEOLChanged = "eol_changed"
 )
 
 // Sources of endpoint change events.
 const (
 	EventSourceSync = "sync"
 	EventSourceScan = "scan"
+	// EventSourceExternal: the reconcile of external endpoints (added, changed, removed).
+	EventSourceExternal  = "external"
+	EventSourceLiveCheck = "livecheck"
+	EventSourceEOL       = "eol"
 )
 
 // FieldChange is one changed field of an event. Field is a path into the endpoint's JSON

@@ -26,7 +26,8 @@ func addChangeTools(s *sdk.Server, t *tools) {
 	minLimit, maxLimit := 1.0, float64(MaxChangesLimit)
 	kinds := strings.Join([]string{
 		model.EventAdded, model.EventRemoved, model.EventRevived, model.EventChanged, model.EventFirstScan,
-		model.EventComponentAdded, model.EventComponentRemoved, model.EventVersionChanged,
+		model.EventComponentAdded, model.EventComponentRemoved, model.EventVersionChanged, model.EventCheckChanged,
+		model.EventEOLChanged,
 	}, ", ")
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "recent_changes",
@@ -35,8 +36,11 @@ func addChangeTools(s *sdk.Server, t *tools) {
 			"revived and changed (field-level before/after: address, image, hosts, backend workloads; environment, " +
 			"ConfigMap contents and custom resource specs are marked redacted, never shown), with the sync run and " +
 			"commit. Scans record first_scan (the components found), component_added, component_removed and " +
-			"version_changed per container and component, with the scan id. Filter by time, endpoint key (from " +
-			"search_inventory) and kind.",
+			"version_changed per container and component, with the scan id. External endpoints (OSG services from " +
+			"Topology and observations) get the same kinds with source external (commit = the Topology commit), and " +
+			"scan events when the versions they advertise change. Live checks record check_changed (status and findings " +
+			"before/after) and the end-of-life evaluation eol_changed (status per item); a first check or evaluation " +
+			"records nothing. Filter by time, endpoint key (from search_inventory) and kind.",
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
 			Properties: map[string]*jsonschema.Schema{

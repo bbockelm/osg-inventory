@@ -15,6 +15,9 @@ type EndpointView struct {
 	// LastScanError is the error of the latest failed scan, while scans keep failing.
 	LastScanError *string     `json:"lastScanError"`
 	Components    []Component `json:"components"`
+	// EOLStatuses are the distinct end-of-life statuses of the endpoint's evaluations; the
+	// search's eol: term reads them. Not part of the JSON.
+	EOLStatuses []string `json:"-"`
 	// RootOrigin and RootParent describe the render root the endpoint came from, when that root
 	// is part of the latest finished sync run.
 	RootOrigin RootOrigin `json:"rootOrigin,omitzero"`
@@ -27,6 +30,8 @@ type InventoryParams struct {
 	Cluster   string
 	Namespace string
 	Type      string
+	// Origin is OriginGitOps or OriginExternal.
+	Origin string
 }
 
 // InventoryHeader is the coverage summary above the results.
@@ -34,9 +39,12 @@ type InventoryHeader struct {
 	Total   int `json:"total"`
 	Scanned int `json:"scanned"`
 	Queued  int `json:"queued"`
-	// NotScannable counts endpoints with no image to scan (unresolved backends, operator
-	// resources without an image).
-	NotScannable int     `json:"notScannable"`
+	// NotScannable counts endpoints with no versions to be had: GitOps endpoints with no image
+	// to scan (unresolved backends, operator resources without an image) and external endpoints
+	// that advertise no software. Scanned counts external endpoints with advertised versions.
+	NotScannable int `json:"notScannable"`
+	// External counts the listed external endpoints (included in Total).
+	External     int     `json:"external"`
 	RenderErrors int     `json:"renderErrors"`
 	ScanDisabled *string `json:"scanDisabled"`
 	CommitSha    string  `json:"commitSha,omitzero"`
@@ -51,16 +59,26 @@ type ComponentTerm struct {
 	Version string      `json:"version"`
 }
 
-// ParsedQuery is how the search box was read: free-text terms and software terms.
+// FilterTerm is a search term that filters on a property of the endpoint rather than its
+// software: origin:external, eol:yes.
+type FilterTerm struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// ParsedQuery is how the search box was read: free-text terms, software terms and filter
+// terms.
 type ParsedQuery struct {
 	Text       []string        `json:"text"`
 	Components []ComponentTerm `json:"components"`
+	Filters    []FilterTerm    `json:"filters"`
 }
 
 // QueryView is the parsed query plus the software names no scan has identified yet.
 type QueryView struct {
 	Text         []string        `json:"text"`
 	Components   []ComponentTerm `json:"components"`
+	Filters      []FilterTerm    `json:"filters"`
 	Unidentified []string        `json:"unidentified"`
 }
 
@@ -139,4 +157,6 @@ type StatusView struct {
 	LastSyncError    *string       `json:"lastSyncError"`
 	// Backup is nil (JSON null) when the worker has no backup target.
 	Backup *BackupStatus `json:"backup"`
+	// External is the last reconcile of external endpoints; nil before the first.
+	External *ExternalRun `json:"external"`
 }

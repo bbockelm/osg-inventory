@@ -89,6 +89,8 @@ type TopologyService struct {
 	VOs []string `json:"vos"`
 	// Details are the service's Details as Topology gives them (hidden, sam_uri, endpoint, ...).
 	Details json.RawMessage `json:"details,omitzero"`
+	// File is the resource group's file in the topology repository.
+	File string `json:"file,omitzero"`
 }
 
 // TopologyResource is a resource (a host) of a resource group.

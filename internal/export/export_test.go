@@ -70,7 +70,7 @@ var gh = export.Context{RepoURL: "https://github.com/o/r", CommitSha: "abc123"}
 func TestCSVRows(t *testing.T) {
 	inv := inventory(t, fixture(t), "tomcat<9.0.90")
 	lines := strings.Split(strings.TrimSpace(export.CSV(&inv, gh)), "\r\n")
-	if lines[0] != "verdict,address,hosts,ports,type,cluster,namespace,software,matched,confidence,evidence,image,source,scanned_at,model,notes" {
+	if lines[0] != "verdict,address,hosts,ports,type,cluster,namespace,software,matched,confidence,evidence,image,source,scanned_at,model,notes,origin" {
 		t.Errorf("header %q", lines[0])
 	}
 	if len(lines) != 2 {
@@ -149,9 +149,29 @@ func TestJSONRowImageNull(t *testing.T) {
 	row := export.JSONRow(&ep, export.Context{})
 	b, err := model.MarshalJSON(row)
 	check(t, err)
-	want := `{"key":"","address":"","hosts":[],"ports":[],"type":"","cluster":"","namespace":"","summary":null,"software":[],"image":null,"digests":{},"source":"","scannedAt":null,"model":null,"notes":[]}`
+	want := `{"key":"","origin":"gitops","address":"","hosts":[],"ports":[],"type":"","cluster":"","namespace":"","summary":null,"software":[],"image":null,"digests":{},"source":"","scannedAt":null,"model":null,"notes":[]}`
 	if string(b) != want {
 		t.Errorf("row =\n%s\nwant\n%s", b, want)
+	}
+}
+
+func TestExternalSourceURL(t *testing.T) {
+	ctx := export.Context{RepoURL: "https://github.com/o/r", CommitSha: "abc", TopologyRepoURL: "https://github.com/opensciencegrid/topology.git", TopologyCommit: "t1"}
+	ep := model.EndpointView{}
+	ep.Origin, ep.SourcePath = model.OriginExternal, "topology/Example University/EX/EX-Grid.yaml"
+	if got, want := export.SourceURL(&ep, ctx), "https://github.com/opensciencegrid/topology/tree/t1/topology/Example University/EX/EX-Grid.yaml"; got != want {
+		t.Errorf("topology source = %q, want %q", got, want)
+	}
+	ep.SourcePath = "observe:pelican"
+	if got := export.SourceURL(&ep, ctx); got != "observe:pelican" {
+		t.Errorf("observed source = %q", got)
+	}
+	ep.SourcePath = "topology/x.yaml"
+	if got := export.SourceURL(&ep, export.Context{}); got != "topology/x.yaml" {
+		t.Errorf("source without a topology commit = %q", got)
+	}
+	if row := export.JSONRow(&ep, ctx); row.Origin != model.OriginExternal {
+		t.Errorf("origin = %q", row.Origin)
 	}
 }
 

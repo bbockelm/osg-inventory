@@ -29,8 +29,17 @@ func TestParseQuery(t *testing.T) {
 		{"xrootd.example.org:1094", model.ParsedQuery{Text: []string{"xrootd.example.org:1094"}, Components: []model.ComponentTerm{}}},
 		{"hub.opensciencegrid.org/x/y:1", model.ParsedQuery{Text: []string{"hub.opensciencegrid.org/x/y:1"}, Components: []model.ComponentTerm{}}},
 		{"osdf-origin:v7.26.2", model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{{Name: "osdf-origin", Op: versions.OpPrefix, Version: "v7.26.2"}}}},
+		// origin: and eol: are filter terms, not software.
+		{"Origin:External htcondor-ce<25 eol:YES", model.ParsedQuery{
+			Text:       []string{},
+			Components: []model.ComponentTerm{{Name: "htcondor-ce", Op: versions.OpLt, Version: "25"}},
+			Filters:    []model.FilterTerm{{Name: "origin", Value: "external"}, {Name: "eol", Value: "yes"}},
+		}},
 	}
 	for _, c := range cases {
+		if c.want.Filters == nil {
+			c.want.Filters = []model.FilterTerm{}
+		}
 		if got := ParseQuery(c.q); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("ParseQuery(%q) = %+v, want %+v", c.q, got, c.want)
 		}
@@ -175,5 +184,36 @@ func TestTrustedAndMentions(t *testing.T) {
 	r := Row{PrimaryImage: "Hub.Example.org/Tomcat:9", Key: "k", Address: "a"}
 	if !Mentions(r, "tomcat") || Mentions(r, "nginx") {
 		t.Error("Mentions should look at the image case-insensitively")
+	}
+}
+
+func TestFilterTerms(t *testing.T) {
+	ext := func(r *Row) { r.Origin = model.OriginExternal }
+	eol := func(statuses ...string) func(*Row) { return func(r *Row) { r.EOLStatuses = statuses } }
+	rows := []Row{
+		row("gitops.example.org", [][2]*string{c("nginx", v("1.25.3"))}, eol("eol", "supported")),
+		row("ce.example.org:9619", [][2]*string{c("htcondor-ce", v("24.0.1"))}, ext, eol("approaching", "unknown")),
+		row("ce2.example.org:9619", [][2]*string{c("htcondor-ce", v("25.7.0"))}, ext),
+	}
+	cases := []struct {
+		q    string
+		want []string
+	}{
+		{"origin:external", []string{"ce.example.org:9619", "ce2.example.org:9619"}},
+		{"origin:gitops", []string{"gitops.example.org"}},
+		{"ORIGIN:External htcondor-ce<25", []string{"ce.example.org:9619"}},
+		{"eol:yes", []string{"gitops.example.org"}},
+		{"eol:approaching", []string{"ce.example.org:9619"}},
+		{"eol:unknown origin:external", []string{"ce.example.org:9619"}},
+		{"eol:supported", []string{"gitops.example.org"}},
+		{"origin:elsewhere", []string{}},
+	}
+	for _, tc := range cases {
+		if got := addresses(filter(rows, tc.q).Matches); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q matches %q, want %q", tc.q, got, tc.want)
+		}
+	}
+	if !HasFilter(ParseQuery("x eol:yes"), FilterEOL) || HasFilter(ParseQuery("origin:gitops"), FilterEOL) {
+		t.Error("HasFilter")
 	}
 }

@@ -15,7 +15,7 @@ import (
 )
 
 // rulesVersion changes when the evaluation rules change, so stored evaluations are recomputed.
-const rulesVersion = "1"
+const rulesVersion = "2"
 
 // RetryAfter is how long the worker waits after a failed catalogue refresh.
 const RetryAfter = time.Hour
@@ -98,9 +98,10 @@ func inputsExtra(now time.Time) string {
 	return rulesVersion + " " + hex.EncodeToString(sum[:8]) + " " + now.UTC().Format(dateLayout)
 }
 
-// Recompute evaluates every scanned endpoint and replaces the stored evaluations, unless
-// nothing they depend on (catalogue, current scans, SBOMs, OS facts, rules, the day) changed
-// since the last run. It reports whether it recomputed.
+// Recompute evaluates every scanned endpoint and every observed external endpoint and replaces
+// the stored evaluations, unless nothing they depend on (catalogue, current scans, SBOMs, OS
+// facts, the OS external hosts report, rules, the day) changed since the last run. It reports
+// whether it recomputed.
 func Recompute(ctx context.Context, d *db.DB, now time.Time) (bool, error) {
 	inputs, err := d.EOLInputsFingerprint(ctx, inputsExtra(now))
 	if err != nil {
@@ -125,6 +126,10 @@ func Recompute(ctx context.Context, d *db.DB, now time.Time) (bool, error) {
 	var evals []model.EOLEvaluation
 	for i := range views {
 		ep := &views[i]
+		if ep.Origin == model.OriginExternal {
+			evals = append(evals, cat.EvaluateExternal(ep, now)...)
+			continue
+		}
 		if !ep.Scanned {
 			continue
 		}

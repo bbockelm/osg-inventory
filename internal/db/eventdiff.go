@@ -60,6 +60,8 @@ func joinPath(path, key string) string {
 // marked redacted.
 type differ struct {
 	opaque map[string]bool
+	// ignore are paths whose changes are not recorded.
+	ignore map[string]bool
 	out    []model.FieldChange
 }
 
@@ -105,7 +107,7 @@ func scrub(v any, opaque map[string]bool) (any, bool) {
 }
 
 func (d *differ) value(path string, a, b any) {
-	if reflect.DeepEqual(a, b) {
+	if d.ignore[path] || reflect.DeepEqual(a, b) {
 		return
 	}
 	am, aok := a.(map[string]any)
@@ -235,6 +237,13 @@ func identity(m map[string]any) (string, bool) {
 	return "", false
 }
 
+// detailIgnored are the parts of an external endpoint's detail that change without the endpoint
+// changing: the Topology commit read, when the service was last seen, and the advertised
+// software (whose changes the endpoint's observe scans record as component events).
+var detailIgnored = map[string]bool{
+	"detail.topology.commit": true, "detail.observed.lastSeen": true, "detail.observed.software": true,
+}
+
 // backendOpaque are the backend fields whose contents never leave the server (see
 // model.SlimEndpoint): a change there is recorded without values.
 var backendOpaque = map[string]bool{"env": true, "configMapData": true, "spec": true}
@@ -279,6 +288,7 @@ func diffRecords(before, after model.EndpointRecord) ([]model.FieldChange, error
 		d := differ{}
 		switch bf[i].name {
 		case "detail":
+			d.ignore = detailIgnored
 			d.value(bf[i].name, a, b)
 		case "backend":
 			d.opaque = backendOpaque

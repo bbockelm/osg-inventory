@@ -14,7 +14,7 @@ import (
 )
 
 // endpointColumns is the column list scanEndpoint reads, in order.
-const endpointColumns = `id, key, cluster, namespace, source_kind, source_name, source_path, type, address,
+const endpointColumns = `id, key, origin, cluster, namespace, source_kind, source_name, source_path, type, address,
   address_source, detail_json, backend_json, primary_image, notes_json, context_hash, root_chain_json,
   current_scan_id, first_seen, last_seen, removed_at, next_scan_at, needs_rescan, last_scanned_at, scan_failures`
 
@@ -49,7 +49,7 @@ func scanEndpoint(s scanner, extra ...any) (model.EndpointRow, error) {
 		needsRescan                        int64
 	)
 	dest := append([]any{
-		&r.ID, &r.Key, &r.Cluster, &r.Namespace, &r.SourceKind, &r.SourceName, &r.SourcePath, &r.Type, &r.Address,
+		&r.ID, &r.Key, &r.Origin, &r.Cluster, &r.Namespace, &r.SourceKind, &r.SourceName, &r.SourcePath, &r.Type, &r.Address,
 		&addressSource, &detail, &backend, &primaryImage, &notes, &r.ContextHash, &rootChain,
 		&currentScan, &r.FirstSeen, &r.LastSeen, &removedAt, &nextScanAt, &needsRescan, &lastScanned, &r.ScanFailures,
 	}, extra...)
@@ -183,9 +183,9 @@ func marshalString(v any) (string, error) {
 }
 
 const insertEndpointSQL = `INSERT INTO endpoints
-    (key, cluster, namespace, source_kind, source_name, source_path, type, address, address_source,
+    (key, origin, cluster, namespace, source_kind, source_name, source_path, type, address, address_source,
      detail_json, backend_json, primary_image, notes_json, context_hash, root_chain_json, first_seen, last_seen)
-    VALUES (@key, @cluster, @namespace, @sourceKind, @sourceName, @sourcePath, @type, @address, @addressSource,
+    VALUES (@key, @origin, @cluster, @namespace, @sourceKind, @sourceName, @sourcePath, @type, @address, @addressSource,
      @detail, @backend, @primaryImage, @notes, @contextHash, @rootChain, @now, @now)`
 
 const updateEndpointSQL = `UPDATE endpoints SET
@@ -207,6 +207,9 @@ func storedRecord(r model.EndpointRecord) model.EndpointRecord {
 	normalizeRecord(&r)
 	if r.RootChain == nil {
 		r.RootChain = []string{r.SourcePath}
+	}
+	if r.Origin == "" {
+		r.Origin = model.OriginGitOps
 	}
 	return r
 }
@@ -232,6 +235,7 @@ func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
 	}
 	return []any{
 		sql.Named("key", r.Key),
+		sql.Named("origin", r.Origin),
 		sql.Named("cluster", r.Cluster),
 		sql.Named("namespace", r.Namespace),
 		sql.Named("sourceKind", r.SourceKind),
@@ -250,15 +254,35 @@ func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
 	}, nil
 }
 
-// SyncCause identifies the sync run whose writes are recorded as endpoint events. The zero
-// value records events without a cause.
+// SyncCause identifies the writer of endpoints and the run whose writes are recorded as endpoint
+// events. The zero value is the GitOps sync without a recorded run.
 type SyncCause struct {
 	RunID  int64
 	Commit string
+	// Origin is the origin of the endpoints the writer owns: it writes them, and its MarkRemoved
+	// and NoteStale only touch them. Empty means model.OriginGitOps.
+	Origin string
+	// Source is the events' source; empty means model.EventSourceSync.
+	Source string
+}
+
+// ExternalCause is the cause of the external endpoints' reconcile at a Topology commit.
+func ExternalCause(topologyCommit string) SyncCause {
+	return SyncCause{Commit: topologyCommit, Origin: model.OriginExternal, Source: model.EventSourceExternal}
+}
+
+func (c SyncCause) origin() string {
+	if c.Origin == "" {
+		return model.OriginGitOps
+	}
+	return c.Origin
 }
 
 func (c SyncCause) event(e Event) Event {
-	e.Source = model.EventSourceSync
+	e.Source = c.Source
+	if e.Source == "" {
+		e.Source = model.EventSourceSync
+	}
 	if c.RunID != 0 {
 		id := c.RunID
 		e.SyncRunID = &id
@@ -277,11 +301,20 @@ func (d *DB) UpsertEndpoints(ctx context.Context, recs []model.EndpointRecord, n
 // when their context hash changed. A new endpoint is not flagged for rescan: never-scanned
 // endpoints come first in the queue anyway. Each new, revived or changed endpoint gets an event
 // attributed to cause, in the same transaction; an endpoint written unchanged gets none.
+// Records take the cause's origin; a record of another origin, or a key that an endpoint of
+// another origin holds, is an error.
 func (d *DB) UpsertEndpointsFor(ctx context.Context, cause SyncCause, recs []model.EndpointRecord, now time.Time) (UpsertResult, error) {
 	var res UpsertResult
 	ts := model.FormatTime(now)
+	origin := cause.origin()
 	err := d.tx(ctx, func(q querier) error {
 		for _, in := range recs {
+			if in.Origin == "" {
+				in.Origin = origin
+			}
+			if in.Origin != origin {
+				return fmt.Errorf("endpoint %s: origin %s written as %s", in.Key, in.Origin, origin)
+			}
 			r := storedRecord(in)
 			params, err := endpointParams(r, ts)
 			if err != nil {
@@ -308,6 +341,8 @@ func (d *DB) UpsertEndpointsFor(ctx context.Context, cause SyncCause, recs []mod
 				}
 			case err != nil:
 				return fmt.Errorf("look up endpoint %s: %w", r.Key, err)
+			case old.Origin != origin:
+				return fmt.Errorf("endpoint %s belongs to %s, not %s", r.Key, old.Origin, origin)
 			default:
 				changed := 0
 				if old.ContextHash != r.ContextHash {
@@ -359,8 +394,10 @@ type listedEndpoint struct {
 	notes      string
 }
 
-func listedEndpoints(ctx context.Context, q querier) ([]listedEndpoint, error) {
-	rows, err := q.QueryContext(ctx, "SELECT id, key, address, source_path, root_chain_json, notes_json FROM endpoints WHERE removed_at IS NULL")
+// listedEndpoints are the listed endpoints of one origin.
+func listedEndpoints(ctx context.Context, q querier, origin string) ([]listedEndpoint, error) {
+	rows, err := q.QueryContext(ctx,
+		"SELECT id, key, address, source_path, root_chain_json, notes_json FROM endpoints WHERE removed_at IS NULL AND origin = ?", origin)
 	if err != nil {
 		return nil, err
 	}
@@ -400,15 +437,15 @@ func (d *DB) MarkRemoved(ctx context.Context, seenKeys, failedRootPaths []string
 	return d.MarkRemovedFor(ctx, SyncCause{}, seenKeys, failedRootPaths, now)
 }
 
-// MarkRemovedFor marks listed endpoints a sync did not see as removed, except those reached
-// through a root that failed to render (their absence proves nothing), with a removed event
-// each attributed to cause. It returns how many it marked.
+// MarkRemovedFor marks listed endpoints of the cause's origin that a sync did not see as
+// removed, except those reached through a root that failed to render (their absence proves
+// nothing), with a removed event each attributed to cause. It returns how many it marked.
 func (d *DB) MarkRemovedFor(ctx context.Context, cause SyncCause, seenKeys, failedRootPaths []string, now time.Time) (int, error) {
 	seen, failed := set(seenKeys), set(failedRootPaths)
 	ts := model.FormatTime(now)
 	n := 0
 	err := d.tx(ctx, func(q querier) error {
-		eps, err := listedEndpoints(ctx, q)
+		eps, err := listedEndpoints(ctx, q, cause.origin())
 		if err != nil {
 			return err
 		}
@@ -444,8 +481,8 @@ func (d *DB) NoteStale(ctx context.Context, seenKeys, rootPaths []string, note s
 	return d.NoteStaleFor(ctx, SyncCause{}, seenKeys, rootPaths, note, now)
 }
 
-// NoteStaleFor appends note to listed endpoints reached through rootPaths that the sync did not
-// see, replacing earlier notes that start with StaleNotePrefix. An endpoint whose notes this
+// NoteStaleFor appends note to listed endpoints of the cause's origin reached through rootPaths
+// that the sync did not see, replacing earlier notes that start with StaleNotePrefix. An endpoint whose notes this
 // changes gets a changed event at now, attributed to cause. It returns how many endpoints it
 // noted.
 func (d *DB) NoteStaleFor(ctx context.Context, cause SyncCause, seenKeys, rootPaths []string, note string, now time.Time) (int, error) {
@@ -455,7 +492,7 @@ func (d *DB) NoteStaleFor(ctx context.Context, cause SyncCause, seenKeys, rootPa
 	seen, paths := set(seenKeys), set(rootPaths)
 	n := 0
 	err := d.tx(ctx, func(q querier) error {
-		eps, err := listedEndpoints(ctx, q)
+		eps, err := listedEndpoints(ctx, q, cause.origin())
 		if err != nil {
 			return err
 		}

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/djw8605/osg-inventory/internal/external"
 	"github.com/djw8605/osg-inventory/internal/model"
 )
 
@@ -101,9 +102,18 @@ func endpointHost(ep *model.EndpointRecord) string {
 //   - loadbalancer and host: each TCP port of the Service or pod, classified by ClassifyPort;
 //     a host with no TCP port gets a DNS-only check.
 //
+// External endpoints (OSG services from Topology and observations) are probed by service: a
+// port that speaks HTTPS (a Pelican origin's, cache's or director's URL port, named
+// external.PortNameHTTPS) gets TLS and HTTP; every other port (HTCondor-CE 9619, schedd and
+// collector 9618, XRootD 1094, Squid 3128, ...) a TCP connect only; an external endpoint with no
+// port a DNS-only check.
+//
 // Endpoints without a concrete address ("(any host)", "(dynamic IP)", "(unknown host)") have
 // no targets.
 func TargetsFor(ep *model.EndpointRecord) []Target {
+	if ep.Origin == model.OriginExternal {
+		return externalTargets(ep)
+	}
 	host := endpointHost(ep)
 	if host == "" {
 		return nil
@@ -135,4 +145,29 @@ func TargetsFor(ep *model.EndpointRecord) []Target {
 		return out
 	}
 	return nil
+}
+
+// externalTargets are the targets of an external endpoint (see TargetsFor).
+func externalTargets(ep *model.EndpointRecord) []Target {
+	if len(ep.Detail.Hosts) == 0 || !hostLike(ep.Detail.Hosts[0]) {
+		return nil
+	}
+	host := strings.ToLower(ep.Detail.Hosts[0])
+	var out []Target
+	seen := map[int]bool{}
+	for _, p := range ep.Detail.Ports {
+		if p.Port <= 0 || p.Port > 65535 || seen[p.Port] {
+			continue
+		}
+		seen[p.Port] = true
+		probe := model.ProbeTCP
+		if p.Name == external.PortNameHTTPS {
+			probe = model.ProbeHTTPS
+		}
+		out = append(out, Target{Host: host, Port: p.Port, Probe: probe})
+	}
+	if len(out) == 0 {
+		out = []Target{{Host: host, Probe: model.ProbeDNS}}
+	}
+	return out
 }

@@ -501,6 +501,7 @@ func TestRegisteredServices(t *testing.T) {
 		FQDN: "login.example.edu", URI: "osgconnect@login.example.edu/condor", Active: true, Disabled: true, Production: true,
 		Description: "OSG submit", ResourceFQDN: "submit.example.edu", VOs: []string{},
 		Details: json.RawMessage(`{"uri_override":"osgconnect@login.example.edu/condor"}`),
+		File:    "topology/Example University/EX-CHTC/EX-Grid.yaml",
 	}
 	if !reflect.DeepEqual(s, want) {
 		t.Errorf("submit service = %+v\nwant %+v", s, want)

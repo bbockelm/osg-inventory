@@ -14,6 +14,9 @@ in one search.
   config in the manifests. An NRP-hosted open-weight model picks out what matters (the
   server, framework and runtime, not openssl or tar) and must cite evidence for every
   version. Versions it cannot back up are marked unverified.
+- **External endpoints** are OSG services outside the repository: the CEs, access points,
+  Pelican and XRootD origins and caches, Squids and collectors that OSG Topology registers or
+  that advertise their versions (see [External endpoints](#external-endpoints)).
 
 Design: [`docs/superpowers/specs/2026-11-19-osg-inventory-design.md`](docs/superpowers/specs/2026-11-19-osg-inventory-design.md).
 
@@ -37,6 +40,11 @@ Type into the search box:
 
 - `tomcat<9.0.90`, `nginx:1.25` (prefix: any 1.25.x), `pelican>=7.10`, `xrootd!=5.7.1`:
   software with a version condition. Operators: `= != < <= > >= :`.
+- `origin:external` or `origin:gitops`: only [external endpoints](#external-endpoints), or only
+  those from the GitOps repository (`htcondor-ce<25 origin:external`).
+- `eol:yes`, `eol:approaching`, `eol:unknown` (also `eol:supported`, `eol:distro-supported`):
+  endpoints with an [end-of-life](#end-of-life) evaluation of that status (an image's OS, a
+  component, an external host's OS).
 - Anything else (`osdf`, `hub.opensciencegrid.org`, `gracc-prod`) matches addresses,
   hosts, clusters, namespaces, images, summaries and software names.
 
@@ -107,6 +115,8 @@ Worker environment:
 | `EOL_ENABLED` | `true` | Keep an [endoflife.date](https://endoflife.date) catalogue and evaluate end-of-life status (see [End of life](#end-of-life)); `false` turns it off |
 | `EOL_API_URL` | `https://endoflife.date/api/v1` | endoflife.date API v1 base URL |
 | `EOL_REFRESH_INTERVAL` | `24h` | How often the catalogue is fetched (one request for every product); a failed fetch keeps the cached one and is retried after an hour |
+| `EXTERNAL_ENABLED` | `true` | List the services in the Topology copy and the observations as [external endpoints](#external-endpoints); `false` removes them (with `removed` events) and stops |
+| `EXTERNAL_INTERVAL` | `5m` | How often the worker checks whether the Topology commit or the observations changed (it reconciles only then) |
 
 Web (`serve`) environment:
 
@@ -154,6 +164,19 @@ The worker records what changed about each endpoint, in the same transaction as 
 - **Scans** record, per container and component, `component_added`, `component_removed` and
   `version_changed` against the endpoint's previous scan, with the scan id. An endpoint's first scan
   records one `first_scan` event listing what it found instead of an event per component.
+- **External endpoints** get the same events: `added`, `changed`, `removed` and `revived` with source
+  `external` and the Topology commit, and the scan events of their `observe` scans when the
+  versions they advertise change. When the service was last seen, the Topology commit and the
+  advertised software (covered by the scan events) are not changes.
+- **Live checks** record `check_changed` when a result's status or findings differ from the
+  previous result's (before and after of each, the new and cleared findings in the summary; a new
+  certificate with the same findings is not a change).
+- **End of life** records `eol_changed` when an item's status (an endpoint's container OS or
+  component, by name) differs from its previous evaluation, with the version, cycle and date when
+  they changed too.
+
+A first live check or evaluation of an item records nothing, so turning a feature on does not
+flood the history.
 
 `GET /api/changes?since=&until=&endpoint=&kind=&limit=` returns the history newest first. `since`
 (inclusive) and `until` (exclusive) take an RFC 3339 time, a date (`2026-12-01`) or a duration back
@@ -209,6 +232,64 @@ stays. The collectors listen on ports 9618 and 9619, so a network policy that al
 working. `GET /api/observations?source=&service=&software=&q=&stale=1&census=0` and the MCP tool
 `service_versions` read the results.
 
+## External endpoints
+
+OSG services that are not in the GitOps repository are listed as endpoints of origin `external`
+(`origin` is `gitops` for the others) in cluster `external`, built from the stored Topology copy
+and the observations, and kept in step with them: every `EXTERNAL_INTERVAL` the worker checks
+whether the Topology commit or an observation source's latest poll changed, and if so reconciles
+through the same writes as the GitOps sync. Each writer only removes or notes endpoints of its own
+origin, so a sync never removes an external endpoint and the reconcile never a GitOps one. The
+reconcile waits for the first Topology ingest when Topology is enabled.
+
+| Role | Topology service types | Observed as | Key | Live check |
+| --- | --- | --- | --- | --- |
+| CE | `CE` | `htcondor-ce` (CE collector) | `external/ce/<host>` | TCP (9619) |
+| Access point | `Submit Node` | `schedd` (OSPool) | `external/ap/<host>` | TCP (9618) |
+| Origin | `Pelican origin`, `XRootD origin server` | `origin` (director) | `external/origin/<host>` | HTTPS on the advertised URL's port, else TCP (1094) |
+| Cache | `Pelican cache`, `XRootD cache server` | `cache` (director) | `external/cache/<host>` | HTTPS on the advertised URL's port, else TCP (8000) |
+| Director | | `director` | `external/director/<host>` | HTTPS |
+| Collector | `Condor Collector` | | `external/collector/<host>` | TCP (9618) |
+| XRootD | `XRootD component` | | `external/xrootd/<host>` | TCP (1094) |
+| Squid | `Squid` | | `external/squid/<host>` | TCP (3128) |
+
+Other service types (perfSONAR, GridFTP, SRM, execution endpoints, ...) are not listed.
+
+- **Registered** services: a Topology service of one of these types whose resource is active and
+  not disabled, and that Topology does not hide. Namespace is the Topology site, source kind the
+  service type, source name the resource, source path its resource group's file (linked to the
+  Topology commit in the export). Services of one role on one host (two resources, or a resource
+  registered as both Pelican and XRootD origin) are one endpoint listing all of them.
+- **Matching** an observation to Topology: the resource it names (a CE ad's resource, a Pelican
+  server's registered name), then the service on its host registering its port, then, when it is
+  the only observation of its role on the host, every service of that role there. A matched
+  service Topology lists as inactive, disabled or hidden is kept, with a note.
+- **Unregistered** services are observed but match nothing in Topology: namespace `unregistered`,
+  source kind the role (`CE`, `Access Point`, `Pelican origin`, `Pelican cache`,
+  `Pelican director`), source path `observe:<source>`. An observation the latest successful poll
+  of its source missed is kept for a day before its endpoint is removed.
+- **Ports**: the port the service advertises (CE and schedd address, Pelican URL); for one never
+  observed, Topology's port or the service type's conventional one. The key carries `:<port>` only
+  when several observations of a role share a host (several origins on one machine), so a service
+  keeps its key when it is first observed or registered.
+- **Versions**: what a service advertises (`htcondor-ce`, `htcondor`, `pelican`) is recorded as a
+  scan with model `observe`, written when it changes; the evidence names the ad attribute
+  (`HTCondorCEVersion`, `CondorVersion`) or the director's field, with high confidence. So
+  `htcondor-ce<25`, software versions and the change history cover them. The image scanner never
+  picks them (they have no image); the coverage header counts one with advertised versions as
+  scanned and one without as not scannable, and `external` counts them all.
+- **Detail**: `detail.topology` lists the Topology services behind the endpoint and
+  `detail.observed` the latest observation (source, service, name, OS, architecture, software,
+  stable attributes such as URLs and resource names, first and last seen).
+- **End of life**: the OS a service reports (`AlmaLinux9`) is evaluated as an `os` item and each
+  advertised version as a component (HTCondor, HTCondor-CE and Pelican have no endoflife.date
+  lifecycle and stay `unknown`).
+- External endpoints are not loaded into Dependency-Track.
+
+`GET /api/inventory?origin=external` (or `gitops`) filters by origin; `/api/status` reports the
+last reconcile under `external`. `/api/changes`, `/api/checks`, `/api/eol` and
+`/api/topology/links` take an external endpoint's key like any other.
+
 ## Live checks
 
 With `LIVECHECK_ENABLED=true`, the worker probes what each listed endpoint exposes, every
@@ -226,7 +307,8 @@ With `LIVECHECK_ENABLED=true`, the worker probes what each listed endpoint expos
   port or scheme are not followed), `Server`/`X-Powered-By`-style headers and HSTS. No body is
   read and no credentials are sent; the User-Agent is `osg-inventory-livecheck`.
 
-Other ports (SSH, HTCondor, rsync, databases) get a TCP connect only. Endpoints sharing a
+Other ports (SSH, HTCondor, rsync, databases) get a TCP connect only; external endpoints are probed
+by role (see [External endpoints](#external-endpoints)). Endpoints sharing a
 host and port are probed once per run. Findings are derived when read: `cert_expired`,
 `cert_expiring`, `cert_untrusted`, `cert_name_mismatch`, `legacy_tls`, `old_tls`,
 `version_header`, `no_hsts`, `plain_http` (HTTP that does not redirect to HTTPS),
@@ -246,7 +328,7 @@ ports 22 and 443; widen its egress rule before enabling live checks, or the othe
 The worker caches the [endoflife.date](https://endoflife.date) catalogue (API v1, `/products/full`,
 one request a day) in the database and, every 10 minutes when scans, SBOMs, the catalogue or the
 date changed, works out the end-of-life status of each scanned image's operating system and of
-each software component. `GET /api/eol` and the MCP tool `eol_report` read the result; neither
+each software component, and of the operating system and versions external endpoints report. `GET /api/eol` and the MCP tool `eol_report` read the result; neither
 calls endoflife.date. A status is `eol`, `approaching` (end of life within 180 days), `supported`,
 `distro-supported` or `unknown`, with the basis it comes from and a sentence explaining it:
 
@@ -307,9 +389,11 @@ snapshot left off: the next sync brings the endpoints up to date, and scans olde
 
 The inventory is also an MCP server with read-only tools:
 
-- `search_inventory` (the search box, same query language and the same three groups),
-  `get_endpoint` (one endpoint with each version's evidence), `software_versions` (every version
-  of one product and where it runs) and `inventory_status` (sync, render and scan health).
+- `search_inventory` (the search box, same query language and the same three groups, with an
+  `origin` filter), `get_endpoint` (one endpoint with each version's evidence; an external one
+  with its Topology services and latest observation), `software_versions` (every version of one
+  product and where it runs, each with its origin) and `inventory_status` (sync, render and scan
+  health). All of them cover [external endpoints](#external-endpoints).
 - `recent_changes`: the [change history](#change-history).
 - `exposure_checks`: the latest [live checks](#live-checks).
 - `eol_report`: [end-of-life status](#end-of-life).

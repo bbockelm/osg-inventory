@@ -53,17 +53,27 @@ type LiveCheckRecord struct {
 	// ResultJSON is the model.LiveCheckResult as JSON; Hash identifies its content.
 	ResultJSON string
 	Hash       string
+	// Compare, when set, is called with the stored result's JSON when the new result's hash
+	// differs from it. A non-nil change it returns is recorded as a check_changed event of the
+	// subject (an endpoint key for LiveCheckSourceEndpoint), atomically with the result.
+	Compare func(prevResultJSON string) *LiveCheckChange
+}
+
+// LiveCheckChange is how a live check result differs from the previous one.
+type LiveCheckChange struct {
+	Summary string
+	Changes []model.FieldChange
 }
 
 // SaveLiveCheck stores the latest check of a key. changed_at moves to now when the row is new or
-// its hash differs; it reports whether it did.
+// its hash differs; it reports whether it did. A first result records no event.
 func (d *DB) SaveLiveCheck(ctx context.Context, r LiveCheckRecord, now time.Time) (bool, error) {
 	ts := model.FormatTime(now)
 	changed := false
 	err := d.tx(ctx, func(q querier) error {
-		var hash string
-		err := q.QueryRowContext(ctx, "SELECT result_hash FROM live_checks WHERE source=? AND subject=? AND host=? AND port=?",
-			r.Source, r.Subject, r.Host, r.Port).Scan(&hash)
+		var hash, prev string
+		err := q.QueryRowContext(ctx, "SELECT result_hash, result_json FROM live_checks WHERE source=? AND subject=? AND host=? AND port=?",
+			r.Source, r.Subject, r.Host, r.Port).Scan(&hash, &prev)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			changed = true
@@ -80,12 +90,38 @@ func (d *DB) SaveLiveCheck(ctx context.Context, r LiveCheckRecord, now time.Time
 			changed_at = CASE WHEN result_hash = ? THEN changed_at ELSE ? END
 			WHERE source=? AND subject=? AND host=? AND port=?`,
 			r.Probe, r.Status, r.ResultJSON, r.Hash, ts, r.Hash, ts, r.Source, r.Subject, r.Host, r.Port)
-		return err
+		if err != nil || !changed || r.Compare == nil {
+			return err
+		}
+		return checkChangedEvent(ctx, q, r, r.Compare(prev), now)
 	})
 	if err != nil {
 		return false, fmt.Errorf("save live check %s %s:%d: %w", r.Subject, r.Host, r.Port, err)
 	}
 	return changed, nil
+}
+
+// checkChangedEvent records c (when not nil) as a check_changed event of r's subject.
+func checkChangedEvent(ctx context.Context, q querier, r LiveCheckRecord, c *LiveCheckChange, now time.Time) error {
+	if c == nil {
+		return nil
+	}
+	e := Event{
+		At: now, Kind: model.EventCheckChanged, Source: model.EventSourceLiveCheck, EndpointKey: r.Subject,
+		SourceRef: fmt.Sprintf("%s:%d/%s", r.Host, r.Port, r.Probe), Summary: c.Summary, Changes: c.Changes,
+	}
+	if r.Source == LiveCheckSourceEndpoint {
+		var id int64
+		err := q.QueryRowContext(ctx, "SELECT id FROM endpoints WHERE key=?", r.Subject).Scan(&id)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return err
+		default:
+			e.EndpointID = &id
+		}
+	}
+	return AppendEvent(ctx, q, e)
 }
 
 // PruneLiveChecks deletes the rows of source whose key is not in keep, and returns how many it

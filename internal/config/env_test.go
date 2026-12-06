@@ -38,6 +38,10 @@ func TestLoadWorkerEnvDefaults(t *testing.T) {
 		t.Errorf("default topology = %+v", e.Topology)
 	}
 	e.Topology = nil
+	if e.External == nil || *e.External != (ExternalConfig{Interval: 5 * time.Minute}) {
+		t.Errorf("default external = %+v", e.External)
+	}
+	e.External = nil
 	if e != want {
 		t.Errorf("defaults = %+v\nwant %+v", e, want)
 	}
@@ -61,6 +65,7 @@ func TestLoadWorkerEnvOverrides(t *testing.T) {
 		"EVENT_RETENTION":  "0d",
 		"OBSERVE_SOURCES":  "none",
 		"EOL_ENABLED":      "false",
+		"EXTERNAL_ENABLED": "false",
 	})
 	want := WorkerEnv{
 		InventoryConfig: "/c.yaml",

@@ -148,8 +148,8 @@ func TestGetInventoryEmptyDatabase(t *testing.T) {
 		t.Errorf("empty = %+v", r)
 	}
 	js := string(must[[]byte](t)(model.MarshalJSON(r)))
-	want := `{"header":{"total":0,"scanned":0,"queued":0,"notScannable":0,"renderErrors":0,"scanDisabled":null},` +
-		`"query":{"text":[],"components":[],"unidentified":[]},"rows":[],"versionUnknown":[],"notChecked":[],"missing":[],` +
+	want := `{"header":{"total":0,"scanned":0,"queued":0,"notScannable":0,"external":0,"renderErrors":0,"scanDisabled":null},` +
+		`"query":{"text":[],"components":[],"filters":[],"unidentified":[]},"rows":[],"versionUnknown":[],"notChecked":[],"missing":[],` +
 		`"facets":{"clusters":[],"namespaces":[],"types":[],"software":[]}}`
 	if js != want {
 		t.Errorf("empty JSON =\n%s\nwant\n%s", js, want)
@@ -201,6 +201,7 @@ func TestInventoryForRedesignedResults(t *testing.T) {
 				{Name: "tomcat", Op: versions.OpLt, Version: "9.0.90"},
 				{Name: "nosuchapp", Op: versions.OpPrefix, Version: "1"},
 			},
+			Filters:      []model.FilterTerm{},
 			Unidentified: []string{"nosuchapp"},
 		}
 		if !reflect.DeepEqual(r.Query, want) {
@@ -287,7 +288,7 @@ func TestGetStatus(t *testing.T) {
 	t.Run("empty database", func(t *testing.T) {
 		st := must[model.StatusView](t)(openMem(t).GetStatus(ctx, t0))
 		js := string(must[[]byte](t)(model.MarshalJSON(st)))
-		want := `{"syncRuns":[],"roots":[],"renderErrors":[],"failedScans":[],"queue":[],"scanDisabled":null,"rateLimitedUntil":null,"lastSyncError":null,"backup":null}`
+		want := `{"syncRuns":[],"roots":[],"renderErrors":[],"failedScans":[],"queue":[],"scanDisabled":null,"rateLimitedUntil":null,"lastSyncError":null,"backup":null,"external":null}`
 		if js != want {
 			t.Errorf("empty status =\n%s\nwant\n%s", js, want)
 		}

@@ -392,9 +392,17 @@ func scanEndpoint(ctx context.Context, d *db.DB, ep *model.EndpointRow, s *sessi
 // longest ago first) and queues an endpoint for a rescan when one of its images moved. Registry
 // errors skip the image. It returns how many endpoints were queued.
 func RefreshDigests(ctx context.Context, d *db.DB, images ImageTools, limit int, now time.Time) (int, error) {
-	rows, err := d.ScannedEndpoints(ctx)
+	all, err := d.ScannedEndpoints(ctx)
 	if err != nil {
 		return 0, err
+	}
+	// Endpoints without images (external endpoints, whose scans record what they advertise)
+	// have nothing to refresh and must not take the limit's places.
+	var rows []model.EndpointRow
+	for i := range all {
+		if len(scannableContainers(&all[i])) > 0 {
+			rows = append(rows, all[i])
+		}
 	}
 	resolved := map[string]string{}
 	resolvedAt := func(ref string) (string, error) {

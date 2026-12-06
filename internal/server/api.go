@@ -82,6 +82,7 @@ func param(q url.Values, name string) string {
 func inventoryParams(q url.Values) model.InventoryParams {
 	return model.InventoryParams{
 		Q: param(q, "q"), Cluster: param(q, "cluster"), Namespace: param(q, "namespace"), Type: param(q, "type"),
+		Origin: param(q, "origin"),
 	}
 }
 
@@ -93,8 +94,9 @@ func slimAll(eps []model.EndpointView) []model.EndpointView {
 	return out
 }
 
-// inventory answers GET /api/inventory?q=&cluster=&namespace=&type= with the InventoryResult,
-// its endpoints slimmed for the browser.
+// inventory answers GET /api/inventory?q=&cluster=&namespace=&type=&origin= with the
+// InventoryResult, its endpoints slimmed for the browser. origin is gitops or external (empty:
+// both).
 func (s *Server) inventory(w http.ResponseWriter, r *http.Request) {
 	d, err := s.database(r.Context())
 	if err != nil {
@@ -192,6 +194,10 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := export.Context{RepoURL: inv.Header.RepoURL, CommitSha: inv.Header.CommitSha}
+	if ctx.TopologyRepoURL, ctx.TopologyCommit, err = d.TopologySource(r.Context()); err != nil {
+		fail(err)
+		return
+	}
 	asJSON := q.Get("format") == "json"
 	var body, ctype string
 	if asJSON {

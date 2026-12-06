@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -270,8 +271,8 @@ func (d *DB) EOLCatalog(ctx context.Context) ([]model.EOLProduct, error) {
 }
 
 // EOLInputsFingerprint hashes what the evaluations depend on in the database: the catalogue's
-// fetch time, every listed endpoint's current scan and digests, and when each SBOM and OS fact
-// was recorded. extra is mixed in (the day, the rules' version).
+// fetch time, every listed endpoint's current scan and digests, when each SBOM and OS fact was
+// recorded, and the operating system external endpoints report. extra is mixed in (the day, the rules' version).
 func (d *DB) EOLInputsFingerprint(ctx context.Context, extra string) (string, error) {
 	h := sha256.New()
 	h.Write([]byte(extra))
@@ -287,6 +288,8 @@ func (d *DB) EOLInputsFingerprint(ctx context.Context, extra string) (string, er
        FROM endpoints e LEFT JOIN scans s ON s.id = e.current_scan_id WHERE e.removed_at IS NULL ORDER BY e.id`,
 		"SELECT digest || ' ' || generated_at FROM sboms ORDER BY digest",
 		"SELECT digest || ' ' || recorded_at FROM sbom_os ORDER BY digest",
+		`SELECT id || ' ' || COALESCE(json_extract(detail_json, '$.observed.os'), '') || ' ' || COALESCE(json_extract(detail_json, '$.observed.service'), '')
+       FROM endpoints WHERE origin = 'external' AND removed_at IS NULL ORDER BY id`,
 	}
 	for _, query := range queries {
 		h.Write([]byte("\x00"))
@@ -306,10 +309,17 @@ func (d *DB) EOLInputsFingerprint(ctx context.Context, extra string) (string, er
 }
 
 // ReplaceEOLEvaluations replaces every stored evaluation with evals and records when they were
-// computed and from what (inputs, see EOLInputsFingerprint), in one transaction.
+// computed and from what (inputs, see EOLInputsFingerprint), in one transaction. An item (an
+// endpoint's container OS or component, by name) whose status differs from its stored
+// evaluation gets an eol_changed event in the same transaction; items new or gone get none, and
+// the first evaluation (nothing stored yet) records nothing.
 func (d *DB) ReplaceEOLEvaluations(ctx context.Context, evals []model.EOLEvaluation, inputs string, now time.Time) error {
 	computed := model.FormatTime(now)
 	err := d.tx(ctx, func(q querier) error {
+		before, err := storedEOLItems(ctx, q)
+		if err != nil {
+			return err
+		}
 		if _, err := q.ExecContext(ctx, "DELETE FROM eol_evaluations"); err != nil {
 			return err
 		}
@@ -330,6 +340,9 @@ func (d *DB) ReplaceEOLEvaluations(ctx context.Context, evals []model.EOLEvaluat
 				return err
 			}
 		}
+		if err := eolEvents(ctx, q, before, evals, now); err != nil {
+			return err
+		}
 		for k, v := range map[string]string{StateEOLComputedAt: computed, StateEOLInputs: inputs} {
 			if _, err := q.ExecContext(ctx,
 				"INSERT INTO worker_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, v); err != nil {
@@ -340,6 +353,133 @@ func (d *DB) ReplaceEOLEvaluations(ctx context.Context, evals []model.EOLEvaluat
 	})
 	if err != nil {
 		return fmt.Errorf("store eol evaluations: %w", err)
+	}
+	return nil
+}
+
+// eolItem identifies an evaluated item across evaluations.
+type eolItem struct {
+	endpointID      int64
+	container, kind string
+	name            string
+}
+
+// eolState is what an item's evaluations say: its statuses, versions, cycles and end-of-life
+// dates, each deduplicated and sorted.
+type eolState struct {
+	statuses, versions, cycles, dates []string
+}
+
+func addSorted(xs []string, x string) []string {
+	i, found := slices.BinarySearch(xs, x)
+	if found {
+		return xs
+	}
+	return slices.Insert(xs, i, x)
+}
+
+func (s *eolState) add(status string, version, cycle, date *string) {
+	s.statuses = addSorted(s.statuses, status)
+	for _, p := range []struct {
+		dst *[]string
+		v   *string
+	}{{&s.versions, version}, {&s.cycles, cycle}, {&s.dates, date}} {
+		if p.v != nil {
+			*p.dst = addSorted(*p.dst, *p.v)
+		}
+	}
+}
+
+func storedEOLItems(ctx context.Context, q querier) (map[eolItem]*eolState, error) {
+	out := map[eolItem]*eolState{}
+	err := scanAll(ctx, q, "SELECT endpoint_id, container, kind, name, status, version, cycle, eol_date FROM eol_evaluations", nil,
+		func(s scanner) error {
+			var it eolItem
+			var status string
+			var version, cycle, date sql.NullString
+			if err := s.Scan(&it.endpointID, &it.container, &it.kind, &it.name, &status, &version, &cycle, &date); err != nil {
+				return err
+			}
+			st := out[it]
+			if st == nil {
+				st = &eolState{}
+				out[it] = st
+			}
+			st.add(status, strPtr(version), strPtr(cycle), strPtr(date))
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("stored eol evaluations: %w", err)
+	}
+	return out, nil
+}
+
+// listValue is a list's JSON value in an event: the element when there is one, else the list.
+func listValue(xs []string) any {
+	switch len(xs) {
+	case 0:
+		return nil
+	case 1:
+		return xs[0]
+	}
+	return xs
+}
+
+// eolEvents records an eol_changed event for each item of evals whose statuses differ from
+// before's.
+func eolEvents(ctx context.Context, q querier, before map[eolItem]*eolState, evals []model.EOLEvaluation, now time.Time) error {
+	if len(before) == 0 {
+		return nil
+	}
+	after := map[eolItem]*eolState{}
+	var order []eolItem
+	for i := range evals {
+		e := &evals[i]
+		it := eolItem{e.EndpointID, e.Container, e.Kind, e.Name}
+		st := after[it]
+		if st == nil {
+			st = &eolState{}
+			after[it] = st
+			order = append(order, it)
+		}
+		st.add(e.Status, e.Version, e.Cycle, e.EOLDate)
+	}
+	keys := map[int64]string{}
+	for _, it := range order {
+		b, a := before[it], after[it]
+		if b == nil || slices.Equal(b.statuses, a.statuses) {
+			continue
+		}
+		key, ok := keys[it.endpointID]
+		if !ok {
+			if err := q.QueryRowContext(ctx, "SELECT key FROM endpoints WHERE id=?", it.endpointID).Scan(&key); err != nil {
+				return fmt.Errorf("eol event: endpoint %d: %w", it.endpointID, err)
+			}
+			keys[it.endpointID] = key
+		}
+		changes := []model.FieldChange{change("status", listValue(b.statuses), listValue(a.statuses))}
+		for _, f := range []struct {
+			name   string
+			before []string
+			after  []string
+		}{{"version", b.versions, a.versions}, {"cycle", b.cycles, a.cycles}, {"eolDate", b.dates, a.dates}} {
+			if !slices.Equal(f.before, f.after) {
+				changes = append(changes, change(f.name, listValue(f.before), listValue(f.after)))
+			}
+		}
+		what := it.name
+		if it.kind == "os" {
+			what = "OS " + it.name
+		}
+		id := it.endpointID
+		err := AppendEvent(ctx, q, Event{
+			At: now, Kind: model.EventEOLChanged, Source: model.EventSourceEOL, EndpointKey: key, EndpointID: &id,
+			Container: it.container, Component: it.name, Changes: changes,
+			Summary: fmt.Sprintf("end of life: %s %s -> %s", what, strings.Join(b.statuses, ", "), strings.Join(a.statuses, ", ")),
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
