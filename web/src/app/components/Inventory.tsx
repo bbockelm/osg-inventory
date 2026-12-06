@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { getJson, inventoryQuery, type Loaded } from "@/lib/api";
 import { formatAgo } from "@/lib/format";
+import { normalizeInventory } from "@/lib/endpoint";
 import { githubCommitUrl } from "@/lib/github";
 import type { EndpointView, InventoryParams, InventoryResult, Op } from "@/lib/types";
 import { DocumentTitle } from "./DocumentTitle";
@@ -107,7 +108,7 @@ function Coverage({ inv, now }: { inv: InventoryResult; now: string }) {
   );
 }
 
-/** The inventory for the search in the URL (?q=&cluster=&namespace=&type=), fetched from /api/inventory. */
+/** The inventory for the search in the URL (?q=&cluster=&namespace=&type=&origin=), fetched from /api/inventory. */
 export function Inventory() {
   const sp = useSearchParams();
   const params: InventoryParams = {
@@ -115,6 +116,7 @@ export function Inventory() {
     cluster: one(sp.get("cluster")),
     namespace: one(sp.get("namespace")),
     type: one(sp.get("type")),
+    origin: one(sp.get("origin")),
   };
   const exportQuery = inventoryQuery(params);
   // While a new search loads, the previous result stays on screen, with the filters it was for.
@@ -126,7 +128,12 @@ export function Inventory() {
     const ctl = new AbortController();
     const p: InventoryParams = Object.fromEntries(new URLSearchParams(exportQuery));
     getJson<InventoryResult>(exportQuery ? `/api/inventory?${exportQuery}` : "/api/inventory", ctl.signal).then(
-      (result) => setLoaded({ params: p, exportQuery, result }),
+      (result) =>
+        setLoaded({
+          params: p,
+          exportQuery,
+          result: result.kind === "ok" ? { ...result, data: normalizeInventory(result.data) } : result,
+        }),
       () => {
         // Aborted: a newer search replaced this one.
       },
@@ -168,7 +175,7 @@ function InventoryView({
 }) {
   const { header, query } = inv;
   const versionSearch = query.components.length > 0;
-  const filtering = Boolean(params.q || params.cluster || params.namespace || params.type);
+  const filtering = Boolean(params.q || params.cluster || params.namespace || params.type || params.origin);
   const hits = query.components.map((c) => c.name);
   const table = (rows: EndpointView[], label: string, explain = false) => (
     <InventoryTable
@@ -210,6 +217,7 @@ function InventoryView({
         cluster={params.cluster}
         namespace={params.namespace}
         type={params.type}
+        origin={params.origin}
         facets={inv.facets}
       />
 

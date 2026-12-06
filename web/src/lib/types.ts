@@ -70,6 +70,21 @@ export interface EndpointDetail {
   paths: string[];
   ports: PortInfo[];
   tls: boolean;
+  /** External endpoints: the OSG Topology service and resource this endpoint is registered as. */
+  topology?: Record<string, unknown> | null;
+  /** External endpoints: what the service last advertised about itself. */
+  observed?: ObservedSummary | null;
+}
+
+/** The latest observation of an external endpoint, as its detail carries it. */
+export interface ObservedSummary {
+  source?: string;
+  name?: string;
+  os?: string | null;
+  arch?: string | null;
+  software?: { name: string; version: string }[] | null;
+  lastSeen?: string;
+  [key: string]: unknown;
 }
 
 export interface EndpointRecord {
@@ -91,8 +106,13 @@ export interface EndpointRecord {
   rootChain?: string[];
 }
 
+/** Where an endpoint comes from: the GitOps repository, or a service observed elsewhere. */
+export type Origin = "gitops" | "external";
+
 export interface EndpointRow extends EndpointRecord {
   id: number;
+  /** Absent from servers that predate external endpoints: treat as "gitops". */
+  origin?: Origin;
   currentScanId: number | null;
   firstSeen: string;
   lastSeen: string;
@@ -137,6 +157,7 @@ export interface InventoryParams {
   cluster?: string;
   namespace?: string;
   type?: string;
+  origin?: string;
 }
 
 export interface InventoryHeader {
@@ -192,4 +213,363 @@ export interface StatusView {
   lastSyncError: string | null;
   /** Off-cluster backups: null when the worker has no BACKUP_S3_URL. */
   backup: { target: string; lastOk: string | null; lastError: string | null } | null;
+}
+
+/* ---------- GET /api/changes ---------- */
+
+export interface FieldChange {
+  field: string;
+  /** Absent when the field did not exist before (added) or no longer does (removed). */
+  before?: unknown;
+  after?: unknown;
+  redacted?: boolean;
+}
+
+export interface ChangeEvent {
+  id: number;
+  at: string;
+  kind: string;
+  source: string;
+  endpointKey: string;
+  endpointId: number | null;
+  address?: string;
+  cluster?: string;
+  namespace?: string;
+  syncRunId?: number;
+  commit?: string;
+  scanId?: number;
+  sourceRef?: string;
+  container?: string;
+  component?: string;
+  summary: string;
+  changes: FieldChange[];
+  changesOmitted?: number;
+}
+
+export interface ChangesResult {
+  changes: ChangeEvent[];
+  truncated: boolean;
+}
+
+/* ---------- GET /api/checks ---------- */
+
+export interface LiveTLS {
+  version?: string;
+  cipherSuite?: string;
+  error?: string;
+  subject?: string;
+  sans: string[] | null;
+  issuer?: string;
+  notBefore?: string;
+  notAfter?: string;
+  chainValid: boolean;
+  chainError?: string;
+  hostnameMatch: boolean;
+  tls10: boolean | null;
+  tls11: boolean | null;
+}
+
+export interface LiveHTTP {
+  url: string;
+  status?: number;
+  error?: string;
+  location?: string;
+  offHost?: boolean;
+  finalStatus?: number;
+  headers: Record<string, string> | null;
+  hsts?: string;
+}
+
+export interface LiveCheckResult {
+  host: string;
+  port: number;
+  probe: string;
+  status: string;
+  ip?: string;
+  error?: string;
+  dns: { cname?: string; a: string[] | null; aaaa: string[] | null; error?: string };
+  tls?: LiveTLS;
+  http?: LiveHTTP;
+}
+
+export interface LiveCheck {
+  source: string;
+  subject: string;
+  address?: string;
+  cluster?: string;
+  namespace?: string;
+  type?: EndpointType;
+  checkedAt: string;
+  changedAt: string;
+  findings: string[];
+  result: LiveCheckResult;
+}
+
+export interface LiveCheckRun {
+  startedAt: string;
+  finishedAt: string;
+  endpoints: number;
+  targets: number;
+  noAddress: number;
+  changed: number;
+}
+
+export interface LiveCheckReport {
+  lastRun: LiveCheckRun | null;
+  expiringDays: number;
+  counts: Record<string, number>;
+  total: number;
+  matched: number;
+  checks: LiveCheck[];
+}
+
+/* ---------- GET /api/eol ---------- */
+
+export type EOLStatus = "eol" | "approaching" | "unknown" | "distro-supported" | "supported";
+
+export interface EOLEvaluation {
+  endpoint: { key: string; address: string; cluster: string; namespace: string };
+  container: string;
+  digest?: string;
+  kind: "os" | "component" | string;
+  name: string;
+  version: string | null;
+  product: string | null;
+  cycle: string | null;
+  eolDate: string | null;
+  status: EOLStatus | string;
+  basis: string;
+  reason: string;
+  distro: string | null;
+  package?: { name: string; version: string; type: string; vendor?: string; maintainer?: string; module?: string };
+  computedAt: string;
+}
+
+export interface EOLGroup {
+  kind: string;
+  name: string;
+  product: string | null;
+  cycle: string | null;
+  eolDate: string | null;
+  status: string;
+  basis: string;
+  endpoints: number;
+}
+
+export interface EOLReport {
+  catalog: {
+    source: string | null;
+    fetchedAt: string | null;
+    generatedAt: string | null;
+    products: number;
+    lastError: string | null;
+  };
+  computedAt: string | null;
+  counts: Record<string, number>;
+  groups: EOLGroup[];
+  total: number;
+  truncated?: boolean;
+  items: EOLEvaluation[];
+}
+
+/* ---------- GET /api/observations ---------- */
+
+export interface ServiceObservation {
+  source: string;
+  fqdn: string;
+  port: number;
+  service: string;
+  name: string;
+  os: string | null;
+  arch: string | null;
+  software: { name: string; version: string }[] | null;
+  attrs: Record<string, string> | null;
+  firstSeen: string;
+  lastSeen: string;
+  changedAt: string;
+  current: boolean;
+}
+
+export interface ObservePoll {
+  source: string;
+  target: string;
+  startedAt: string;
+  finishedAt: string;
+  status: "ok" | "partial" | "failed" | string;
+  error: string | null;
+  observed: number;
+}
+
+export interface CensusCount {
+  value: string;
+  startds: number;
+  slots: number;
+  cpus: number;
+}
+
+export interface CensusView {
+  polledAt: string;
+  target: string;
+  totals: CensusCount;
+  byOs: CensusCount[] | null;
+  byCondorVersion: CensusCount[] | null;
+  byKernel: CensusCount[] | null;
+  bySite: CensusCount[] | null;
+}
+
+export interface ObservationsResult {
+  sources: { source: string; latest: ObservePoll; lastOk: ObservePoll | null }[];
+  observations: ServiceObservation[];
+  census: CensusView | null;
+}
+
+/* ---------- /api/topology/* ---------- */
+
+export interface TopologySource {
+  commit: string | null;
+  commitTime: string | null;
+  ingestedAt: string | null;
+}
+
+export interface TopologyStatus {
+  repoUrl?: string;
+  commit: string | null;
+  commitTime: string | null;
+  ingestedAt: string | null;
+  checkedAt: string | null;
+  lastError: string | null;
+  warnings: string[] | null;
+  counts: {
+    facilities: number;
+    sites: number;
+    resourceGroups: number;
+    resources: number;
+    services: number;
+    downtimes: number;
+    vos: number;
+    projects: number;
+  };
+}
+
+export interface TopologyService {
+  resource: string;
+  resourceGroup: string;
+  site: string;
+  facility: string;
+  serviceType: string;
+  fqdn: string;
+  port: number | null;
+  portSource?: "topology" | "conventional";
+  uri: string;
+  active: boolean;
+  disabled: boolean;
+  production: boolean;
+  hidden: boolean;
+  description?: string;
+  resourceFqdn: string;
+  vos: string[] | null;
+}
+
+export interface TopologyContact {
+  type: string;
+  rank?: string;
+  name: string;
+  id?: string;
+}
+
+export interface TopologyResource {
+  name: string;
+  resourceGroup: string;
+  site: string;
+  facility: string;
+  fqdn: string;
+  fqdnAliases: string[] | null;
+  description?: string;
+  active: boolean;
+  disabled: boolean;
+  production: boolean;
+  tags: string[] | null;
+  voOwnership: Record<string, unknown> | null;
+  allowedVos: string[] | null;
+  contacts: TopologyContact[] | null;
+  services: TopologyService[] | null;
+}
+
+export interface TopologyDowntime {
+  id: string;
+  resource: string;
+  class: string;
+  severity: string;
+  description?: string;
+  start: string;
+  end: string;
+  services: string[] | null;
+  timeframe?: "past" | "current" | "future";
+}
+
+export interface TopologyLink {
+  endpointKey: string;
+  endpointAddress: string;
+  cluster: string;
+  namespace: string;
+  host: string;
+  resource: string;
+  resourceGroup: string;
+  site: string;
+  facility: string;
+  match: "fqdn" | "alias" | "service" | string;
+  serviceTypes: string[] | null;
+  ports: number[] | null;
+  active: boolean;
+  disabled: boolean;
+}
+
+export interface UnmatchedEndpoint {
+  endpointKey: string;
+  endpointAddress: string;
+  cluster: string;
+  namespace: string;
+  hosts: string[] | null;
+}
+
+export interface TopologyLinks {
+  source: TopologySource;
+  links: TopologyLink[];
+  unmatched: UnmatchedEndpoint[];
+}
+
+export interface TopologyPage<T> {
+  total: number;
+  truncated?: boolean;
+  rows: T[];
+}
+
+export interface TopologyResourceBrief {
+  name: string;
+  resourceGroup: string;
+  site: string;
+  facility: string;
+  fqdn: string;
+  active: boolean;
+  disabled: boolean;
+  production: boolean;
+  serviceTypes: string[] | null;
+}
+
+export interface TopologySearch {
+  source: TopologySource;
+  query: string;
+  resources: TopologyPage<TopologyResourceBrief>;
+  resourceGroups: TopologyPage<{ name: string; site: string; facility: string; resources: string[] | null; file: string; disabled: boolean }>;
+  sites: TopologyPage<{ name: string; facility: string; longName?: string; city?: string; state?: string; country?: string; resourceGroups: string[] | null }>;
+  facilities: TopologyPage<{ name: string; sites: string[] | null }>;
+  vos: TopologyPage<{ name: string; longName?: string; disabled: boolean }>;
+  projects: TopologyPage<{ name: string; piName?: string; organization?: string; fieldOfScience?: string }>;
+}
+
+export interface TopologyResourceDetail {
+  source: TopologySource;
+  resource: TopologyResource;
+  downtimes: TopologyDowntime[] | null;
+  inventoryEndpoints: TopologyLink[] | null;
 }

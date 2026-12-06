@@ -1,32 +1,25 @@
+import { Select } from "./Fields";
+
 const EXAMPLES = ["xrootd<5.8", "pelican:7.26", "httpd>=2.4", "nautilus"];
 
-function Select({ name, label, value, options }: { name: string; label: string; value?: string; options: string[] }) {
-  return (
-    <label>
-      {label}
-      <select name={name} defaultValue={value ?? ""}>
-        <option value="">all</option>
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
+const ORIGINS = [
+  { value: "gitops", label: "GitOps" },
+  { value: "external", label: "external" },
+];
 
 export function SearchBar({
   q,
   cluster,
   namespace,
   type,
+  origin,
   facets,
 }: {
   q?: string;
   cluster?: string;
   namespace?: string;
   type?: string;
+  origin?: string;
   facets: { clusters: string[]; namespaces: string[]; types: string[]; software: string[] };
 }) {
   return (
@@ -59,6 +52,7 @@ export function SearchBar({
         <Select name="cluster" label="Cluster" value={cluster} options={facets.clusters} />
         <Select name="namespace" label="Namespace" value={namespace} options={facets.namespaces} />
         <Select name="type" label="Type" value={type} options={facets.types} />
+        <Select name="origin" label="Origin" value={origin} options={ORIGINS} />
       </div>
       <div className="query-help" id="query-help">
         <span className="examples">
@@ -78,7 +72,9 @@ export function SearchBar({
           </p>
           <p>
             Anything else (a hostname, URL, image, cluster or namespace) is matched as text. Separate terms with spaces; every
-            term must match.
+            term must match. External services (registered in OSG Topology or seen advertising themselves) are in cluster{" "}
+            <code>external</code>, with their Topology site as the namespace; the Origin filter keeps only them, or only
+            what the GitOps repository deploys.
           </p>
           <p>
             Version searches sort endpoints into four groups: <strong>confirmed</strong> (a version the scanner is sure of
