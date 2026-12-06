@@ -271,7 +271,9 @@ func TestRunSyncErrorRecorded(t *testing.T) {
 	go func() { done <- w.Run(ctx) }()
 	waitFor(t, func() bool { return logs.has("sync.error") })
 	cancel()
-	<-done
+	if err := <-done; err != nil {
+		t.Errorf("Run: %v", err)
+	}
 	d, _ := db.OpenReadOnly(context.Background(), env.DBPath)
 	defer func() { _ = d.Close() }()
 	if v, _ := d.GetState(context.Background(), db.StateLastSyncError); v == nil || !strings.HasSuffix(*v, " git fetch: denied") {
@@ -323,7 +325,9 @@ func TestRunRateLimited(t *testing.T) {
 	go func() { done <- w.Run(runCtx) }()
 	waitFor(t, func() bool { return logs.has("scan.rate_limited") })
 	cancel()
-	<-done
+	if err := <-done; err != nil {
+		t.Errorf("Run: %v", err)
+	}
 	ro, _ := db.OpenReadOnly(ctx, env.DBPath)
 	defer func() { _ = ro.Close() }()
 	if v, _ := ro.GetState(ctx, db.StateRateLimitedUntil); v == nil || *v != "2026-11-19T01:01:00.000Z" {
