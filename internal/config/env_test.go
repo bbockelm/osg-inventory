@@ -27,6 +27,7 @@ func TestLoadWorkerEnvDefaults(t *testing.T) {
 		WorkDir:         "work",
 		TmpDir:          "work/tmp",
 		SbomDir:         "work/sboms",
+		EventRetention:  365 * 24 * time.Hour,
 	}
 	if e != want {
 		t.Errorf("defaults = %+v\nwant %+v", e, want)
@@ -48,6 +49,7 @@ func TestLoadWorkerEnvOverrides(t *testing.T) {
 		"WORK_DIR":         "/w",
 		"TMP_DIR":          "/scratch",
 		"NRP_API_BASE":     "http://llm/v1",
+		"EVENT_RETENTION":  "0d",
 	})
 	want := WorkerEnv{
 		InventoryConfig: "/c.yaml",
@@ -77,6 +79,7 @@ func TestLoadWorkerEnvErrors(t *testing.T) {
 	}{
 		{map[string]string{}, `INVENTORY_CONFIG`},
 		{map[string]string{"INVENTORY_CONFIG": "/c.yaml", "SYNC_INTERVAL": "soon"}, `invalid duration "soon"`},
+		{map[string]string{"INVENTORY_CONFIG": "/c.yaml", "EVENT_RETENTION": "forever"}, `invalid duration "forever"`},
 	}
 	for _, c := range cases {
 		_, err := LoadWorkerEnv(MapEnv(c.env))

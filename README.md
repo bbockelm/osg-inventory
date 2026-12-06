@@ -88,6 +88,7 @@ Worker environment:
 | `BACKUP_S3_SECRET_ACCESS_KEY` | | Secret key for that bucket (required with `BACKUP_S3_URL`) |
 | `BACKUP_S3_REGION` | `us-east-1` | Region the requests are signed for |
 | `BACKUP_INTERVAL` | `6h` | Time between snapshots |
+| `EVENT_RETENTION` | `365d` | How long the endpoint change history is kept (see [Change history](#change-history)); `0d` keeps it forever |
 
 Web (`serve`) environment:
 
@@ -121,6 +122,26 @@ MCP over HTTP (`serve`; off unless `PUBLIC_URL` is set, see [MCP](#mcp)):
 The container image sets `DB_PATH=/data/inventory.db`, `WORK_DIR=/data/work`,
 `AUTH_DB_PATH=/data/auth.db` and `HOME=/data/home`, so everything the processes write is on the
 `/data` volume, the SSH `known_hosts` file included.
+
+## Change history
+
+The worker records what changed about each endpoint, in the same transaction as the change:
+
+- **Syncs** record `added`, `removed`, `revived` (listed again after removal) and `changed`, with the
+  sync run and commit. A change lists each differing field with its value before and after:
+  `address`, `type`, `primaryImage`, `notes`, `rootChain`, `contextHash`, and `detail` and `backend`
+  field by field (`backend.workloads[Deployment/web].containers[app].image`). Environment variables,
+  mounted ConfigMap contents and custom resource specs are marked `redacted` without values, as the
+  UI never shows them. A sync that writes the same values records nothing.
+- **Scans** record, per container and component, `component_added`, `component_removed` and
+  `version_changed` against the endpoint's previous scan, with the scan id. An endpoint's first scan
+  records one `first_scan` event listing what it found instead of an event per component.
+
+`GET /api/changes?since=&until=&endpoint=&kind=&limit=` returns the history newest first. `since`
+(inclusive) and `until` (exclusive) take an RFC 3339 time, a date (`2026-12-01`) or a duration back
+from now (`7d`); `endpoint` is an exact endpoint key; `kind` may be repeated or comma-separated;
+`limit` defaults to 100 (at most 1000), and `truncated` says whether more matched. The worker deletes
+events older than `EVENT_RETENTION` once a day.
 
 ## Backups
 
@@ -156,10 +177,11 @@ snapshot left off: the next sync brings the endpoints up to date, and scans olde
 
 ## MCP
 
-The inventory is also an MCP server with four read-only tools: `search_inventory` (the search
+The inventory is also an MCP server with read-only tools: `search_inventory` (the search
 box, same query language and the same three groups), `get_endpoint` (one endpoint with each
-version's evidence), `software_versions` (every version of one product and where it runs) and
-`inventory_status` (sync, render and scan health).
+version's evidence), `software_versions` (every version of one product and where it runs),
+`inventory_status` (sync, render and scan health) and `recent_changes` (the
+[change history](#change-history)).
 
 Tool results go to whichever model the MCP client uses, and the inventory is a list of
 internet-facing software versions, so pick the client accordingly.

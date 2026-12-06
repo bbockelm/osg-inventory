@@ -56,7 +56,8 @@ type ScanSuccess struct {
 // SaveScanSuccess records a successful scan and its components, makes it the endpoint's current
 // scan, clears its failure count and schedules the next scan rescanAfter later. If a sync changed
 // the endpoint while the scan ran (its context hash differs from s.ContextHash), the endpoint
-// stays queued for another scan. It returns the scan id.
+// stays queued for another scan. In the same transaction it records how the components differ
+// from the previous current scan's (see scanEvents). It returns the scan id.
 func (d *DB) SaveScanSuccess(ctx context.Context, endpointID int64, s ScanSuccess, rescanAfter time.Duration) (int64, error) {
 	finished := s.FinishedAt.Truncate(time.Millisecond)
 	nextScan := model.FormatTime(finished.Add(rescanAfter))
@@ -70,6 +71,11 @@ func (d *DB) SaveScanSuccess(ctx context.Context, endpointID int64, s ScanSucces
 	}
 	var scanID int64
 	err = d.tx(ctx, func(q querier) error {
+		var key string
+		var prevScan sql.NullInt64
+		if err := q.QueryRowContext(ctx, "SELECT key, current_scan_id FROM endpoints WHERE id=?", endpointID).Scan(&key, &prevScan); err != nil {
+			return err
+		}
 		res, err := q.ExecContext(ctx,
 			`INSERT INTO scans (endpoint_id, started_at, finished_at, status, model, context_hash, digests_json, summary)
          VALUES (?, ?, ?, 'ok', ?, ?, ?, ?)`,
@@ -104,7 +110,10 @@ func (d *DB) SaveScanSuccess(ctx context.Context, endpointID int64, s ScanSucces
        WHERE id=@id`,
 			sql.Named("scanId", scanID), sql.Named("finishedAt", model.FormatTime(finished)), sql.Named("hash", s.ContextHash),
 			sql.Named("nextScan", nextScan), sql.Named("id", endpointID))
-		return err
+		if err != nil {
+			return err
+		}
+		return scanEvents(ctx, q, endpointID, key, prevScan, scanID, s.Output.Components, finished)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("save scan of endpoint %d: %w", endpointID, err)
@@ -249,6 +258,51 @@ func (d *DB) PutSbom(ctx context.Context, digest string, s Sbom, now time.Time) 
 		digest, model.FormatTime(now), s.SyftVersion, cfg.String(), pkgs.String())
 	if err != nil {
 		return fmt.Errorf("put sbom %s: %w", digest, err)
+	}
+	return nil
+}
+
+// scanComponents returns the components a scan recorded, in the order it recorded them.
+func scanComponents(ctx context.Context, q querier, scanID int64) ([]model.Component, error) {
+	var out []model.Component
+	err := scanAll(ctx, q, "SELECT container, name, display_name, version FROM components WHERE scan_id=? ORDER BY id",
+		[]any{scanID}, func(s scanner) error {
+			var c model.Component
+			var version sql.NullString
+			if err := s.Scan(&c.Container, &c.Name, &c.DisplayName, &version); err != nil {
+				return err
+			}
+			c.Version = strPtr(version)
+			out = append(out, c)
+			return nil
+		})
+	return out, err
+}
+
+// scanEvents records the events of a successful scan. The first scan of an endpoint records one
+// first_scan event listing what it found, not a component_added per component; later scans
+// record component_added, component_removed and version_changed against the previous current
+// scan. A scan that finds what the previous one did records nothing.
+func scanEvents(ctx context.Context, q querier, endpointID int64, key string, prevScan sql.NullInt64, scanID int64,
+	found []model.Component, at time.Time) error {
+	base := Event{At: at, Source: model.EventSourceScan, EndpointKey: key, EndpointID: &endpointID, ScanID: &scanID}
+	if !prevScan.Valid {
+		e := base
+		e.Kind = model.EventFirstScan
+		e.Summary = fmt.Sprintf("first scan: %d components", len(found))
+		e.Changes = []model.FieldChange{firstScanChange(found)}
+		return AppendEvent(ctx, q, e)
+	}
+	before, err := scanComponents(ctx, q, prevScan.Int64)
+	if err != nil {
+		return err
+	}
+	for _, c := range componentEvents(before, found) {
+		e := base
+		e.Kind, e.Container, e.Component, e.Summary, e.Changes = c.kind, c.container, c.name, c.summary, c.changes
+		if err := AppendEvent(ctx, q, e); err != nil {
+			return err
+		}
 	}
 	return nil
 }

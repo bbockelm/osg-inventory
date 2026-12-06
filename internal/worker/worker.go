@@ -175,6 +175,11 @@ func (w *Worker) Run(ctx context.Context) error {
 			Loop(ctx, dt.Interval, w.dtStep(d, dt), func(err error) { w.Log.Error("dt.error", "url", dt.URL, "error", errMsg(err)) })
 		})
 	}
+	if keep := w.Env.EventRetention; keep > 0 {
+		start(func() {
+			Loop(ctx, eventPruneInterval(keep), w.eventPruneStep(d, keep), func(err error) { w.Log.Error("events.error", "error", errMsg(err)) })
+		})
+	}
 	if bk := w.Env.Backup; bk != nil {
 		deps := backup.Deps{Target: backup.TargetFrom(bk), Interval: bk.Interval, ScratchDir: w.Env.TmpDir, Now: w.Now, HTTP: w.HTTP, Log: w.Log}
 		start(func() {

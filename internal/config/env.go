@@ -56,6 +56,8 @@ type WorkerEnv struct {
 	RegistryAuth    string
 	DependencyTrack *DependencyTrackConfig
 	Backup          *BackupConfig
+	// EventRetention is how long endpoint change events are kept; 0 keeps them forever.
+	EventRetention time.Duration
 }
 
 // Getenv looks up an environment variable; os.Getenv fits.
@@ -108,6 +110,9 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 		return e, err
 	}
 	if e.RescanAfter, err = durationVar(getenv, "RESCAN_AFTER", "7d"); err != nil {
+		return e, err
+	}
+	if e.EventRetention, err = durationVar(getenv, "EVENT_RETENTION", "365d"); err != nil {
 		return e, err
 	}
 	e.GitSSHKeyPath = opt(getenv, "GIT_SSH_KEY_PATH")

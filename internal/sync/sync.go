@@ -197,11 +197,12 @@ func syncRun(ctx context.Context, d *db.DB, deps Deps, runID int64, commit, repo
 			failedPaths = append(failedPaths, r.Path)
 		}
 	}
-	up, err := d.UpsertEndpoints(ctx, records, now)
+	cause := db.SyncCause{RunID: runID, Commit: commit}
+	up, err := d.UpsertEndpointsFor(ctx, cause, records, now)
 	if err != nil {
 		return Result{}, err
 	}
-	removed, err := d.MarkRemoved(ctx, seenKeys, failedPaths, now)
+	removed, err := d.MarkRemovedFor(ctx, cause, seenKeys, failedPaths, now)
 	if err != nil {
 		return Result{}, err
 	}
@@ -209,7 +210,7 @@ func syncRun(ctx context.Context, d *db.DB, deps Deps, runID int64, commit, repo
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	if _, err := d.NoteStale(ctx, seenKeys, failedPaths, db.StaleNotePrefix+"root failed to render at "+short); err != nil {
+	if _, err := d.NoteStaleFor(ctx, cause, seenKeys, failedPaths, db.StaleNotePrefix+"root failed to render at "+short, now); err != nil {
 		return Result{}, err
 	}
 	if err := d.RecordRoots(ctx, runID, rendered.Roots); err != nil {

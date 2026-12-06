@@ -197,13 +197,23 @@ const updateEndpointSQL = `UPDATE endpoints SET
     next_scan_at = CASE WHEN @changed THEN @now ELSE next_scan_at END
     WHERE id=@id`
 
-func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
-	// Normalize a copy: the caller's nested slices are left alone.
+// storedRecord is r as the database stores it: normalized (on a copy: the caller's nested
+// slices are left alone), with the root chain defaulting to the source path.
+func storedRecord(r model.EndpointRecord) model.EndpointRecord {
 	r.Backend.Workloads = slices.Clone(r.Backend.Workloads)
 	for i := range r.Backend.Workloads {
 		r.Backend.Workloads[i].Containers = slices.Clone(r.Backend.Workloads[i].Containers)
 	}
 	normalizeRecord(&r)
+	if r.RootChain == nil {
+		r.RootChain = []string{r.SourcePath}
+	}
+	return r
+}
+
+// endpointParams are the named parameters of insertEndpointSQL and updateEndpointSQL for a
+// record in its stored form.
+func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
 	detail, err := marshalString(r.Detail)
 	if err != nil {
 		return nil, fmt.Errorf("endpoint %s detail: %w", r.Key, err)
@@ -216,11 +226,7 @@ func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("endpoint %s notes: %w", r.Key, err)
 	}
-	chain := r.RootChain
-	if chain == nil {
-		chain = []string{r.SourcePath}
-	}
-	rootChain, err := marshalString(chain)
+	rootChain, err := marshalString(r.RootChain)
 	if err != nil {
 		return nil, fmt.Errorf("endpoint %s root chain: %w", r.Key, err)
 	}
@@ -244,39 +250,76 @@ func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
 	}, nil
 }
 
-// UpsertEndpoints records the endpoints a sync found, in one transaction. New keys are inserted;
-// existing ones are updated, revived if they were removed, and queued for a rescan when their
-// context hash changed. A new endpoint is not flagged for rescan: never-scanned endpoints come
-// first in the queue anyway.
+// SyncCause identifies the sync run whose writes are recorded as endpoint events. The zero
+// value records events without a cause.
+type SyncCause struct {
+	RunID  int64
+	Commit string
+}
+
+func (c SyncCause) event(e Event) Event {
+	e.Source = model.EventSourceSync
+	if c.RunID != 0 {
+		id := c.RunID
+		e.SyncRunID = &id
+	}
+	e.Commit = c.Commit
+	return e
+}
+
+// UpsertEndpoints is UpsertEndpointsFor without a recorded cause.
 func (d *DB) UpsertEndpoints(ctx context.Context, recs []model.EndpointRecord, now time.Time) (UpsertResult, error) {
+	return d.UpsertEndpointsFor(ctx, SyncCause{}, recs, now)
+}
+
+// UpsertEndpointsFor records the endpoints a sync found, in one transaction. New keys are
+// inserted; existing ones are updated, revived if they were removed, and queued for a rescan
+// when their context hash changed. A new endpoint is not flagged for rescan: never-scanned
+// endpoints come first in the queue anyway. Each new, revived or changed endpoint gets an event
+// attributed to cause, in the same transaction; an endpoint written unchanged gets none.
+func (d *DB) UpsertEndpointsFor(ctx context.Context, cause SyncCause, recs []model.EndpointRecord, now time.Time) (UpsertResult, error) {
 	var res UpsertResult
 	ts := model.FormatTime(now)
 	err := d.tx(ctx, func(q querier) error {
-		for _, r := range recs {
+		for _, in := range recs {
+			r := storedRecord(in)
 			params, err := endpointParams(r, ts)
 			if err != nil {
 				return err
 			}
-			var id int64
-			var hash string
-			err = q.QueryRowContext(ctx, "SELECT id, context_hash FROM endpoints WHERE key=?", r.Key).Scan(&id, &hash)
+			old, err := scanEndpoint(q.QueryRowContext(ctx, "SELECT "+endpointColumns+" FROM endpoints WHERE key=?", r.Key))
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
-				if _, err := q.ExecContext(ctx, insertEndpointSQL, params...); err != nil {
+				ins, err := q.ExecContext(ctx, insertEndpointSQL, params...)
+				if err != nil {
+					return fmt.Errorf("insert endpoint %s: %w", r.Key, err)
+				}
+				id, err := ins.LastInsertId()
+				if err != nil {
 					return fmt.Errorf("insert endpoint %s: %w", r.Key, err)
 				}
 				res.Added++
+				err = AppendEvent(ctx, q, cause.event(Event{
+					At: now, Kind: model.EventAdded, EndpointKey: r.Key, EndpointID: &id,
+					Summary: "added: " + r.Address, Changes: addedChanges(r),
+				}))
+				if err != nil {
+					return err
+				}
 			case err != nil:
 				return fmt.Errorf("look up endpoint %s: %w", r.Key, err)
 			default:
 				changed := 0
-				if hash != r.ContextHash {
+				if old.ContextHash != r.ContextHash {
 					changed = 1
 					res.Changed++
 				}
-				params = append(params, sql.Named("id", id), sql.Named("changed", changed))
+				params = append(params, sql.Named("id", old.ID), sql.Named("changed", changed))
 				if _, err := q.ExecContext(ctx, updateEndpointSQL, params...); err != nil {
 					return fmt.Errorf("update endpoint %s: %w", r.Key, err)
+				}
+				if err := recordUpdate(ctx, q, cause, old, r, now); err != nil {
+					return err
 				}
 			}
 		}
@@ -288,16 +331,36 @@ func (d *DB) UpsertEndpoints(ctx context.Context, recs []model.EndpointRecord, n
 	return res, nil
 }
 
+// recordUpdate appends the revived or changed event of an endpoint a sync wrote again, if
+// anything about it changed.
+func recordUpdate(ctx context.Context, q querier, cause SyncCause, old model.EndpointRow, r model.EndpointRecord, now time.Time) error {
+	changes, err := diffRecords(old.EndpointRecord, r)
+	if err != nil {
+		return fmt.Errorf("diff endpoint %s: %w", r.Key, err)
+	}
+	kind, prefix := model.EventChanged, "changed"
+	if old.RemovedAt != nil {
+		kind, prefix = model.EventRevived, "revived"
+	} else if len(changes) == 0 {
+		return nil
+	}
+	id := old.ID
+	return AppendEvent(ctx, q, cause.event(Event{
+		At: now, Kind: kind, EndpointKey: r.Key, EndpointID: &id, Summary: changeSummary(prefix, changes), Changes: changes,
+	}))
+}
+
 type listedEndpoint struct {
 	id         int64
 	key        string
+	address    string
 	sourcePath string
 	rootChain  []string
 	notes      string
 }
 
 func listedEndpoints(ctx context.Context, q querier) ([]listedEndpoint, error) {
-	rows, err := q.QueryContext(ctx, "SELECT id, key, source_path, root_chain_json, notes_json FROM endpoints WHERE removed_at IS NULL")
+	rows, err := q.QueryContext(ctx, "SELECT id, key, address, source_path, root_chain_json, notes_json FROM endpoints WHERE removed_at IS NULL")
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +369,7 @@ func listedEndpoints(ctx context.Context, q querier) ([]listedEndpoint, error) {
 	for rows.Next() {
 		var e listedEndpoint
 		var chain sql.NullString
-		if err := rows.Scan(&e.id, &e.key, &e.sourcePath, &chain, &e.notes); err != nil {
+		if err := rows.Scan(&e.id, &e.key, &e.address, &e.sourcePath, &chain, &e.notes); err != nil {
 			return nil, err
 		}
 		if chain.String != "" {
@@ -332,10 +395,15 @@ func set(xs []string) map[string]bool {
 	return m
 }
 
-// MarkRemoved marks listed endpoints a sync did not see as removed, except those reached
-// through a root that failed to render (their absence proves nothing). It returns how many it
-// marked.
+// MarkRemoved is MarkRemovedFor without a recorded cause.
 func (d *DB) MarkRemoved(ctx context.Context, seenKeys, failedRootPaths []string, now time.Time) (int, error) {
+	return d.MarkRemovedFor(ctx, SyncCause{}, seenKeys, failedRootPaths, now)
+}
+
+// MarkRemovedFor marks listed endpoints a sync did not see as removed, except those reached
+// through a root that failed to render (their absence proves nothing), with a removed event
+// each attributed to cause. It returns how many it marked.
+func (d *DB) MarkRemovedFor(ctx context.Context, cause SyncCause, seenKeys, failedRootPaths []string, now time.Time) (int, error) {
 	seen, failed := set(seenKeys), set(failedRootPaths)
 	ts := model.FormatTime(now)
 	n := 0
@@ -351,6 +419,13 @@ func (d *DB) MarkRemoved(ctx context.Context, seenKeys, failedRootPaths []string
 			if _, err := q.ExecContext(ctx, "UPDATE endpoints SET removed_at=? WHERE id=?", ts, e.id); err != nil {
 				return err
 			}
+			id := e.id
+			err := AppendEvent(ctx, q, cause.event(Event{
+				At: now, Kind: model.EventRemoved, EndpointKey: e.key, EndpointID: &id, Summary: "removed: " + e.address,
+			}))
+			if err != nil {
+				return err
+			}
 			n++
 		}
 		return nil
@@ -364,10 +439,16 @@ func (d *DB) MarkRemoved(ctx context.Context, seenKeys, failedRootPaths []string
 // StaleNotePrefix starts the note NoteStale adds; a newer stale note replaces older ones.
 const StaleNotePrefix = "stale: "
 
-// NoteStale appends note to listed endpoints reached through rootPaths that the sync did not
-// see, replacing earlier notes that start with StaleNotePrefix. It returns how many endpoints it
+// NoteStale is NoteStaleFor without a recorded cause.
+func (d *DB) NoteStale(ctx context.Context, seenKeys, rootPaths []string, note string, now time.Time) (int, error) {
+	return d.NoteStaleFor(ctx, SyncCause{}, seenKeys, rootPaths, note, now)
+}
+
+// NoteStaleFor appends note to listed endpoints reached through rootPaths that the sync did not
+// see, replacing earlier notes that start with StaleNotePrefix. An endpoint whose notes this
+// changes gets a changed event at now, attributed to cause. It returns how many endpoints it
 // noted.
-func (d *DB) NoteStale(ctx context.Context, seenKeys, rootPaths []string, note string) (int, error) {
+func (d *DB) NoteStaleFor(ctx context.Context, cause SyncCause, seenKeys, rootPaths []string, note string, now time.Time) (int, error) {
 	if len(rootPaths) == 0 {
 		return 0, nil
 	}
@@ -399,6 +480,17 @@ func (d *DB) NoteStale(ctx context.Context, seenKeys, rootPaths []string, note s
 			}
 			if _, err := q.ExecContext(ctx, "UPDATE endpoints SET notes_json=? WHERE id=?", js, e.id); err != nil {
 				return err
+			}
+			if !slices.Equal(notes, kept) {
+				id := e.id
+				changes := []model.FieldChange{change("notes", nonNil(notes), kept)}
+				err := AppendEvent(ctx, q, cause.event(Event{
+					At: now, Kind: model.EventChanged, EndpointKey: e.key, EndpointID: &id,
+					Summary: changeSummary("changed", changes), Changes: changes,
+				}))
+				if err != nil {
+					return err
+				}
 			}
 			n++
 		}

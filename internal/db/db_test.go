@@ -131,7 +131,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	d := openMem(t)
 	ok(t, d.Migrate(ctx))
 	ok(t, d.Migrate(ctx))
-	if v := must[int](t)(d.UserVersion(ctx)); v != 3 {
+	if v := must[int](t)(d.UserVersion(ctx)); v != SchemaVersion {
 		t.Errorf("user_version = %d", v)
 	}
 }
@@ -324,7 +324,7 @@ func TestRemovedAndStaleEndpoints(t *testing.T) {
 		d := openMem(t)
 		upsert(t, d, t0, rec("a", withSource("manifests/x"), func(r *model.EndpointRecord) { r.Notes = []string{"keep me"} }), rec("b", withSource("manifests/y")))
 		for _, note := range []string{"stale: root failed to render at abc", "stale: root failed to render at def"} {
-			if n := must[int](t)(d.NoteStale(ctx, nil, []string{"manifests/x"}, note)); n != 1 {
+			if n := must[int](t)(d.NoteStale(ctx, nil, []string{"manifests/x"}, note, t1)); n != 1 {
 				t.Errorf("noted %d", n)
 			}
 		}
@@ -334,10 +334,10 @@ func TestRemovedAndStaleEndpoints(t *testing.T) {
 		if got := getEP(t, d, idOf(t, d, "b")).Notes; !reflect.DeepEqual(got, []string{}) {
 			t.Errorf("b.notes = %v", got)
 		}
-		if n := must[int](t)(d.NoteStale(ctx, []string{"a"}, []string{"manifests/x"}, "stale: x")); n != 0 {
+		if n := must[int](t)(d.NoteStale(ctx, []string{"a"}, []string{"manifests/x"}, "stale: x", t1)); n != 0 {
 			t.Errorf("noted seen endpoint: %d", n)
 		}
-		if n := must[int](t)(d.NoteStale(ctx, nil, nil, "stale: x")); n != 0 {
+		if n := must[int](t)(d.NoteStale(ctx, nil, nil, "stale: x", t1)); n != 0 {
 			t.Errorf("noted with no roots: %d", n)
 		}
 	})

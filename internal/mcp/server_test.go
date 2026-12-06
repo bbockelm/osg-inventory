@@ -153,7 +153,7 @@ func TestListTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	eq(t, "tools", names, []string{"get_endpoint", "inventory_status", "search_inventory", "software_versions"})
+	eq(t, "tools", names, []string{"get_endpoint", "inventory_status", "recent_changes", "search_inventory", "software_versions"})
 	byName := func(n string) *sdk.Tool {
 		i := slices.IndexFunc(res.Tools, func(x *sdk.Tool) bool { return x.Name == n })
 		return res.Tools[i]
@@ -511,4 +511,49 @@ func TestOpenInventoryDB(t *testing.T) {
 			t.Errorf("read-only directory: %v", err)
 		}
 	})
+}
+
+func TestRecentChanges(t *testing.T) {
+	c := setup(t)
+	kinds := func(args map[string]any) []string {
+		t.Helper()
+		res := c.call("recent_changes", args)
+		if res.isError {
+			t.Fatalf("recent_changes %v: %s", args, res.text)
+		}
+		out := []string{}
+		for _, e := range get(t, res.body, "changes").([]any) {
+			m := e.(map[string]any)
+			out = append(out, m["kind"].(string)+" "+m["endpointKey"].(string))
+		}
+		return out
+	}
+	eq(t, "endpoint", kinds(map[string]any{"endpoint": dbtest.KeyNginx}),
+		[]string{"first_scan " + dbtest.KeyNginx, "added " + dbtest.KeyNginx})
+	eq(t, "kinds", kinds(map[string]any{"kinds": []string{"first_scan"}, "endpoint": dbtest.KeyConfirmed}),
+		[]string{"first_scan " + dbtest.KeyConfirmed})
+	eq(t, "since 1h", kinds(map[string]any{"since": "1h", "kinds": []string{"added"}}), []string{
+		"added " + dbtest.KeyNginx, "added " + dbtest.KeyUnscanned, "added " + dbtest.KeyUnverified,
+		"added " + dbtest.KeyNoVersion, "added " + dbtest.KeyConfirmed,
+	})
+	eq(t, "until", kinds(map[string]any{"until": "2026-11-18"}), []string{})
+
+	res := c.call("recent_changes", map[string]any{"limit": 2})
+	if get(t, res.body, "truncated") != true || !strings.Contains(get(t, res.body, "note").(string), "Cut at 2 events") {
+		t.Errorf("truncated: %s", res.text)
+	}
+	first := get(t, res.body, "changes", 0).(map[string]any)
+	if first["kind"] != "first_scan" || first["source"] != "scan" || first["scanId"] == nil {
+		t.Errorf("first scan event: %v", first)
+	}
+	all := c.call("recent_changes", map[string]any{"limit": 500})
+	for _, secret := range []string{dbtest.SecretEnv, dbtest.SecretConfigMap, dbtest.SecretSpec} {
+		if strings.Contains(all.text, secret) {
+			t.Errorf("recent_changes shows %q", secret)
+		}
+	}
+	if res := c.call("recent_changes", map[string]any{"since": "soon"}); !res.isError || !strings.Contains(res.text, "since: ") {
+		t.Errorf("bad since: %+v", res)
+	}
+	eq(t, "unknown kind", kinds(map[string]any{"kinds": []string{"exploded"}}), []string{})
 }
