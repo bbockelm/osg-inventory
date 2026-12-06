@@ -1,7 +1,9 @@
 "use client";
 
 import { Fragment, useEffect, useState, type MouseEvent } from "react";
+import { isExternal } from "@/lib/endpoint";
 import type { EndpointView } from "@/lib/types";
+import { OriginBadge } from "./Badges";
 import { imageParts, shortDigest, splitImage } from "@/lib/format";
 import { doubtReason } from "@/lib/triage";
 import { EndpointDetails } from "./EndpointDetails";
@@ -9,6 +11,7 @@ import { Host } from "./Host";
 import { SoftwareChips } from "./SoftwareChips";
 
 function ImageCell({ ep }: { ep: EndpointView }) {
+  if (isExternal(ep)) return <span className="quiet">{ep.sourceKind || "external service"}</span>;
   if (!ep.primaryImage) return <span className="quiet">none found</span>;
   const { repository, tag } = splitImage(ep.primaryImage);
   const { path } = imageParts(repository);
@@ -44,6 +47,7 @@ function SoftwareCell({ ep, hits, reasonFor }: { ep: EndpointView; hits: string[
         scan failing
       </span>
     );
+  if (isExternal(ep)) return <span className="state">no versions advertised</span>;
   if (!ep.primaryImage) return <span className="state">cannot be scanned</span>;
   if (!ep.scanned) return <span className="state">not scanned yet</span>;
   return <span className="state">nothing notable found</span>;
@@ -153,6 +157,7 @@ export function InventoryTable({
                           <Host value={ep.address} />
                         </span>
                         <span className="meta">
+                          {isExternal(ep) && <OriginBadge />}
                           <span className="type">{ep.type}</span>
                           {ports.length > 0 && (
                             <span>{ports.slice(0, 3).join(" ")}</span>
@@ -162,7 +167,7 @@ export function InventoryTable({
                               +{extra} more {extra === 1 ? "host" : "hosts"}
                             </span>
                           )}
-                          {ep.type === "host" && (
+                          {ep.type === "host" && !isExternal(ep) && (
                             <span
                               className="inferred"
                               title="Host-network server: the hostname is inferred from the manifests"

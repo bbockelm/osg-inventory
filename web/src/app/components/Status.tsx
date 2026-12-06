@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { getJson, type Loaded } from "@/lib/api";
 import { formatAgo } from "@/lib/format";
 import type { RenderError, StatusView } from "@/lib/types";
+import { SourceHealth } from "./SourceHealth";
 
 const STAGE_TITLE: Record<RenderError["stage"], string> = {
   kustomize: "Kustomize builds that failed",
@@ -198,6 +199,8 @@ function StatusBody({ st, now }: { st: StatusView; now: string }) {
       ) : (
         <p className="quiet">Off. Set BACKUP_S3_URL on the worker to upload snapshots to a bucket off this cluster.</p>
       )}
+
+      <SourceHealth now={now} />
     </>
   );
 }

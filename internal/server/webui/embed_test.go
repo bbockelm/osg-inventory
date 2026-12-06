@@ -70,6 +70,12 @@ func TestEmbedded_StatusIsServed(t *testing.T) {
 	assertServes(t, "/status", "status.html", "text/html")
 }
 
+func TestEmbedded_PagesAreServed(t *testing.T) {
+	for _, page := range []string{"changes", "exposure", "eol", "external", "topology"} {
+		assertServes(t, "/"+page, page+".html", "text/html")
+	}
+}
+
 func TestEmbedded_NextStaticAssetIsServed(t *testing.T) {
 	var asset string
 	err := fs.WalkDir(webui.FS(), "_next/static", func(p string, d fs.DirEntry, err error) error {

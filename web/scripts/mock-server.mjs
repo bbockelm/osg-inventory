@@ -9,9 +9,11 @@
 //   DIR/inventory/<query>.json           GET /api/inventory?<query>
 //   DIR/inventory/<query>.csv            GET /export?<query>&format=csv
 //   DIR/inventory/<query>.export.json    GET /export?<query>&format=json
-// where <query> is encodeURIComponent of the non-empty q, cluster, namespace, type parameters in
-// that order (for example q%3Dxrootd%253C5.8), or "_" for no filters. --no-data answers every API
-// request with 503, as the server does before the worker's first sync.
+//   DIR/api/<path>.json                  any other GET /api/<path>, whatever its query (for example
+//                                        DIR/api/changes.json, DIR/api/topology/status.json)
+// where <query> is encodeURIComponent of the non-empty q, cluster, namespace, type, origin
+// parameters in that order (for example q%3Dxrootd%253C5.8), or "_" for no filters. --no-data
+// answers every API request with 503, as the server does before the worker's first sync.
 
 import fs from "node:fs";
 import http from "node:http";
@@ -45,7 +47,7 @@ function send(res, status, type, body, headers = {}) {
 
 function fixtureKey(url) {
   const keep = new URLSearchParams();
-  for (const k of ["q", "cluster", "namespace", "type"]) {
+  for (const k of ["q", "cluster", "namespace", "type", "origin"]) {
     const v = url.searchParams.get(k);
     if (v && v.trim() !== "") keep.set(k, v);
   }
@@ -97,6 +99,14 @@ const server = http.createServer((req, res) => {
       json ? TYPES[".json"] : "text/csv; charset=utf-8",
       { "content-disposition": `attachment; filename="osg-inventory-mock.${json ? "json" : "csv"}"` },
     );
+  }
+  if (p.startsWith("/api/")) {
+    if (noData) {
+      send(res, 503, "application/json", JSON.stringify({ error: "No data yet: the worker has not finished its first sync." }));
+      return;
+    }
+    const rel = path.normalize(p.slice("/api/".length)).replace(/^(\.\.[/\\])+/, "");
+    return sendFixture(res, fixtures && path.join(fixtures, "api", `${rel}.json`), TYPES[".json"]);
   }
   const file = staticFile(p);
   if (!file) {
