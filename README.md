@@ -88,6 +88,12 @@ Worker environment:
 | `BACKUP_S3_SECRET_ACCESS_KEY` | | Secret key for that bucket (required with `BACKUP_S3_URL`) |
 | `BACKUP_S3_REGION` | `us-east-1` | Region the requests are signed for |
 | `BACKUP_INTERVAL` | `6h` | Time between snapshots |
+| `OBSERVE_SOURCES` | `ce,ospool,pelican` | External services to poll for the versions they advertise (see [External services](#external-services)); `none` turns polling off |
+| `OBSERVE_INTERVAL` | `1h` | Time between polls |
+| `OBSERVE_RETENTION` | `30d` | How long census polls, and services no longer advertised, are kept |
+| `OBSERVE_CE_COLLECTOR` | `collector1.opensciencegrid.org:9619,collector2.opensciencegrid.org:9619` | HTCondor-CE central collector; a comma-separated list is one highly available collector |
+| `OBSERVE_OSPOOL_COLLECTOR` | `cm-1.ospool.osg-htc.org:9618,cm-2.ospool.osg-htc.org:9618` | OSPool central manager |
+| `OBSERVE_PELICAN_DIRECTORS` | `https://osdf-director.osg-htc.org` | Comma-separated Pelican director URLs |
 
 Web (`serve`) environment:
 
@@ -121,6 +127,26 @@ MCP over HTTP (`serve`; off unless `PUBLIC_URL` is set, see [MCP](#mcp)):
 The container image sets `DB_PATH=/data/inventory.db`, `WORK_DIR=/data/work`,
 `AUTH_DB_PATH=/data/auth.db` and `HOME=/data/home`, so everything the processes write is on the
 `/data` volume, the SSH `known_hosts` file included.
+
+## External services
+
+Besides the GitOps repository, the worker records what OSG services run elsewhere advertise about
+themselves, every `OBSERVE_INTERVAL`:
+
+| Source | Queried | Recorded |
+| --- | --- | --- |
+| `ce` | Schedd ads in the HTCondor-CE central collector | Each CE: HTCondor-CE and HTCondor versions, OS, architecture, OSG resource, resource group, batch system |
+| `ospool` | Schedd and startd ads in the OSPool central manager | Each access point: HTCondor version, OS. The execute points as a census: startds, slots and CPUs per site, resource, OS (`OpSysAndVer`, the OS jobs see, which is the pilot container's when there is one), HTCondor version, host kernel and architecture |
+| `pelican` | The director's server list (`/api/v1.0/director_ui/servers`) | The director, each origin and cache: Pelican version, URL, storage type, health |
+
+Collectors are queried anonymously (no credential is presented and the host's HTCondor
+configuration is not read) with explicit projections. The latest observation of each service is
+kept with when it was first and last seen and when its versions last changed; the census is kept
+per poll. A source that cannot be reached is recorded as a failed poll and what it last reported
+stays. The collectors listen on ports 9618 and 9619, so a network policy that allows only 22 and
+443 out (as [`deploy/networkpolicy.yaml`](deploy/networkpolicy.yaml) does) leaves only `pelican`
+working. `GET /api/observations?source=&service=&software=&q=&stale=1&census=0` and the MCP tool
+`service_versions` read the results.
 
 ## Backups
 
@@ -156,10 +182,11 @@ snapshot left off: the next sync brings the endpoints up to date, and scans olde
 
 ## MCP
 
-The inventory is also an MCP server with four read-only tools: `search_inventory` (the search
+The inventory is also an MCP server with five read-only tools: `search_inventory` (the search
 box, same query language and the same three groups), `get_endpoint` (one endpoint with each
-version's evidence), `software_versions` (every version of one product and where it runs) and
-`inventory_status` (sync, render and scan health).
+version's evidence), `software_versions` (every version of one product and where it runs),
+`inventory_status` (sync, render and scan health) and `service_versions` (what external OSG
+services advertise, see [External services](#external-services)).
 
 Tool results go to whichever model the MCP client uses, and the inventory is a list of
 internet-facing software versions, so pick the client accordingly.

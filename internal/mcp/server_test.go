@@ -153,7 +153,7 @@ func TestListTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	eq(t, "tools", names, []string{"get_endpoint", "inventory_status", "search_inventory", "software_versions"})
+	eq(t, "tools", names, []string{"get_endpoint", "inventory_status", "search_inventory", "service_versions", "software_versions"})
 	byName := func(n string) *sdk.Tool {
 		i := slices.IndexFunc(res.Tools, func(x *sdk.Tool) bool { return x.Name == n })
 		return res.Tools[i]

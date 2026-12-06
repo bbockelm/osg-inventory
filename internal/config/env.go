@@ -56,6 +56,8 @@ type WorkerEnv struct {
 	RegistryAuth    string
 	DependencyTrack *DependencyTrackConfig
 	Backup          *BackupConfig
+	// Observe is nil when OBSERVE_SOURCES is "none".
+	Observe *ObserveConfig
 }
 
 // Getenv looks up an environment variable; os.Getenv fits.
@@ -131,6 +133,9 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 			APIKey:   strings.TrimSpace(dtKey),
 			Interval: interval,
 		}
+	}
+	if e.Observe, err = loadObserve(getenv); err != nil {
+		return e, err
 	}
 	return e, nil
 }
