@@ -159,6 +159,7 @@ func TestListTools(t *testing.T) {
 		"inventory_status",
 		"recent_changes",
 		"search_inventory",
+		"service_versions",
 		"software_versions",
 		"topology_downtimes",
 		"topology_links",

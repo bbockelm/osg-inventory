@@ -7,6 +7,7 @@ import (
 
 	"github.com/djw8605/osg-inventory/internal/config"
 	"github.com/djw8605/osg-inventory/internal/db"
+	"github.com/djw8605/osg-inventory/internal/observe"
 	"github.com/djw8605/osg-inventory/internal/sync"
 	"github.com/djw8605/osg-inventory/internal/worker"
 )
@@ -22,6 +23,10 @@ func runWorker(ctx context.Context, _ []string, stdout, _ io.Writer) error {
 	// environment: drop the secrets now that they are in env.
 	for _, k := range secretEnv {
 		_ = os.Unsetenv(k)
+	}
+	if env.Observe != nil {
+		// Library logs (CEDAR's per-connection handshake) go to stderr, below warning dropped.
+		observe.QuietLibraryLogs(os.Stderr)
 	}
 	log := worker.NewLogger(stdout)
 	w := &worker.Worker{Env: env, Log: log, Sync: workerSync(env)}

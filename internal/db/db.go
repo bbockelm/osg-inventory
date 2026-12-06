@@ -27,7 +27,7 @@ import (
 )
 
 // SchemaVersion is the user_version the migrations bring a database to.
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 const schemaV1 = `
 CREATE TABLE sync_runs (
@@ -268,6 +268,56 @@ CREATE TABLE topology_projects (
 );
 `
 
+// schemaObserve holds what external OSG services advertise about themselves (see
+// internal/observe): observe_polls records each poll of a source, service_observations the
+// latest observation per service, and startd_census the OSPool's execute points aggregated per
+// poll (counts per group, never per-slot rows).
+const schemaObserve = `
+CREATE TABLE observe_polls (
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL,
+  target TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  observed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX observe_polls_source ON observe_polls(source, id);
+
+CREATE TABLE service_observations (
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL,
+  fqdn TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  service TEXT NOT NULL,
+  name TEXT NOT NULL,
+  os TEXT,
+  arch TEXT,
+  software_json TEXT NOT NULL,
+  attrs_json TEXT NOT NULL,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  changed_at TEXT NOT NULL,
+  UNIQUE (source, fqdn, port, service, name)
+);
+CREATE INDEX service_observations_fqdn ON service_observations(fqdn);
+
+CREATE TABLE startd_census (
+  poll_id INTEGER NOT NULL REFERENCES observe_polls(id) ON DELETE CASCADE,
+  site TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  os TEXT NOT NULL,
+  condor_version TEXT NOT NULL,
+  kernel TEXT NOT NULL,
+  arch TEXT NOT NULL,
+  startds INTEGER NOT NULL,
+  slots INTEGER NOT NULL,
+  cpus INTEGER NOT NULL
+);
+CREATE INDEX startd_census_poll ON startd_census(poll_id);
+`
+
 // ErrNoDatabase is returned (wrapped) by OpenReadOnly when the file does not exist yet: the
 // worker has not created it. It matches fs.ErrNotExist too.
 var ErrNoDatabase = fmt.Errorf("no inventory database: %w", fs.ErrNotExist)
@@ -376,7 +426,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents, schemaTopology}
+	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents, schemaTopology, schemaObserve}
 	for i, stmt := range steps {
 		target := i + 1
 		if version >= target {

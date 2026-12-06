@@ -60,6 +60,8 @@ type WorkerEnv struct {
 	EventRetention time.Duration
 	// Topology is nil when TOPOLOGY_ENABLED is false.
 	Topology *TopologyConfig
+	// Observe is nil when OBSERVE_SOURCES is "none".
+	Observe *ObserveConfig
 }
 
 // Getenv looks up an environment variable; os.Getenv fits.
@@ -140,6 +142,9 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 		}
 	}
 	if e.Topology, err = loadTopology(getenv); err != nil {
+		return e, err
+	}
+	if e.Observe, err = loadObserve(getenv); err != nil {
 		return e, err
 	}
 	return e, nil

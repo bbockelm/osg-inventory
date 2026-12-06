@@ -65,6 +65,7 @@ func New(o Options) *Server {
 	mux.Handle("/api/status", getOnly(s.status))
 	mux.Handle("/api/changes", getOnly(s.changes))
 	s.registerTopology(mux)
+	mux.Handle("/api/observations", getOnly(s.observations))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

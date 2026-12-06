@@ -19,6 +19,7 @@ import (
 	"github.com/djw8605/osg-inventory/internal/db"
 	"github.com/djw8605/osg-inventory/internal/dtrack"
 	"github.com/djw8605/osg-inventory/internal/model"
+	"github.com/djw8605/osg-inventory/internal/observe"
 	"github.com/djw8605/osg-inventory/internal/scan"
 )
 
@@ -51,6 +52,10 @@ type Worker struct {
 	HTTP *http.Client
 	Log  *slog.Logger
 	Now  func() time.Time
+
+	// ObserveCollector queries HTCondor collectors for observe (which uses HTTP for the Pelican
+	// directors); it defaults to anonymous golang-htcondor queries.
+	ObserveCollector observe.Collector
 }
 
 func errMsg(err error) string { return err.Error() }
@@ -189,6 +194,13 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	if tc := w.Env.Topology; tc != nil {
 		start(func() { Loop(ctx, tc.Interval, w.topologyStep(d, tc), w.onTopologyError(ctx, d)) })
+	}
+	if ob := w.Env.Observe; ob != nil {
+		runner := observe.New(ob, observe.Deps{Collector: w.ObserveCollector, HTTP: w.HTTP, Now: w.Now, Log: w.Log})
+		start(func() {
+			Loop(ctx, ob.Interval, func(ctx context.Context) (time.Duration, error) { return 0, runner.Once(ctx, d) },
+				func(err error) { w.Log.Error("observe.error", "error", errMsg(err)) })
+		})
 	}
 	wg.Wait()
 	return nil

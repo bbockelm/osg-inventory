@@ -1,7 +1,7 @@
-// Package mcp serves the inventory database, read-only, as an MCP server with these tools:
-// search_inventory, get_endpoint, software_versions, inventory_status and recent_changes. The
-// same server runs over stdio (the mcp subcommand) and over streamable HTTP (mounted at /mcp by
-// the web server).
+// Package mcp serves the inventory database, read-only, as an MCP server: the inventory search and
+// endpoint tools, the change history, the stored OSG Topology copy, the versions external OSG services
+// advertise, live exposure checks and end-of-life status. The same server runs over stdio (the mcp
+// subcommand) and over streamable HTTP (mounted at /mcp by the web server).
 package mcp
 
 import (
@@ -59,7 +59,9 @@ const unverifiedHelp = "A version marked unverified has no cited evidence; unver
 const Instructions = "Read-only view of the OSG inventory: every externally reachable endpoint defined in OSG's GitOps " +
 	"repository and the software versions behind it, found by reading container images. " +
 	"Start with search_inventory; use get_endpoint for evidence, software_versions for one product " +
-	"across the inventory, inventory_status for sync and scan health, recent_changes for what changed and when. " + unverifiedHelp
+	"across the inventory, inventory_status for sync and scan health, recent_changes for what changed and when. " +
+	"service_versions lists the versions external " +
+	"OSG services (HTCondor-CEs, OSPool access points and execute points, Pelican origins and caches) advertise. " + unverifiedHelp
 
 func readOnly() *sdk.ToolAnnotations {
 	f := false
@@ -158,6 +160,7 @@ func NewServer(src Source, opts Options) *sdk.Server {
 	}, t.inventoryStatus)
 	addChangeTools(s, t)
 	addTopologyTools(s, t)
+	addObserveTools(s, t)
 	return s
 }
 

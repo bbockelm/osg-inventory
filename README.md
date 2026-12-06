@@ -94,6 +94,12 @@ Worker environment:
 | `TOPOLOGY_BRANCH` | `master` | Branch to follow |
 | `TOPOLOGY_INTERVAL` | `1h` | How often to fetch it |
 | `TOPOLOGY_REPO_PATH` | | Read an existing checkout instead of cloning (local development) |
+| `OBSERVE_SOURCES` | `ce,ospool,pelican` | External services to poll for the versions they advertise (see [External services](#external-services)); `none` turns polling off |
+| `OBSERVE_INTERVAL` | `1h` | Time between polls |
+| `OBSERVE_RETENTION` | `30d` | How long census polls, and services no longer advertised, are kept |
+| `OBSERVE_CE_COLLECTOR` | `collector1.opensciencegrid.org:9619,collector2.opensciencegrid.org:9619` | HTCondor-CE central collector; a comma-separated list is one highly available collector |
+| `OBSERVE_OSPOOL_COLLECTOR` | `cm-1.ospool.osg-htc.org:9618,cm-2.ospool.osg-htc.org:9618` | OSPool central manager |
+| `OBSERVE_PELICAN_DIRECTORS` | `https://osdf-director.osg-htc.org` | Comma-separated Pelican director URLs |
 
 Web (`serve`) environment:
 
@@ -147,6 +153,7 @@ The worker records what changed about each endpoint, in the same transaction as 
 from now (`7d`); `endpoint` is an exact endpoint key; `kind` may be repeated or comma-separated;
 `limit` defaults to 100 (at most 1000), and `truncated` says whether more matched. The worker deletes
 events older than `EVENT_RETENTION` once a day.
+
 ## OSG Topology
 
 The worker also keeps a copy of [OSG Topology](https://github.com/opensciencegrid/topology), the
@@ -174,6 +181,26 @@ Read API (all `GET`, read from the database, never from upstream):
 | `/api/topology/services?type=&vo=&facility=&site=&resourceGroup=&resource=&host=&active=&disabled=&hidden=&limit=` | Registered services |
 | `/api/topology/downtimes?when=&resource=&site=&facility=&host=&limit=` | Downtimes; `when` is `current`, `future`, `upcoming` (default), `past` or `all` |
 | `/api/topology/links?endpoint=&resource=` | Inventory endpoints linked to Topology resources, and those whose hosts Topology does not list |
+
+## External services
+
+Besides the GitOps repository, the worker records what OSG services run elsewhere advertise about
+themselves, every `OBSERVE_INTERVAL`:
+
+| Source | Queried | Recorded |
+| --- | --- | --- |
+| `ce` | Schedd ads in the HTCondor-CE central collector | Each CE: HTCondor-CE and HTCondor versions, OS, architecture, OSG resource, resource group, batch system |
+| `ospool` | Schedd and startd ads in the OSPool central manager | Each access point: HTCondor version, OS. The execute points as a census: startds, slots and CPUs per site, resource, OS (`OpSysAndVer`, the OS jobs see, which is the pilot container's when there is one), HTCondor version, host kernel and architecture |
+| `pelican` | The director's server list (`/api/v1.0/director_ui/servers`) | The director, each origin and cache: Pelican version, URL, storage type, health |
+
+Collectors are queried anonymously (no credential is presented and the host's HTCondor
+configuration is not read) with explicit projections. The latest observation of each service is
+kept with when it was first and last seen and when its versions last changed; the census is kept
+per poll. A source that cannot be reached is recorded as a failed poll and what it last reported
+stays. The collectors listen on ports 9618 and 9619, so a network policy that allows only 22 and
+443 out (as [`deploy/networkpolicy.yaml`](deploy/networkpolicy.yaml) does) leaves only `pelican`
+working. `GET /api/observations?source=&service=&software=&q=&stale=1&census=0` and the MCP tool
+`service_versions` read the results.
 
 ## Backups
 
@@ -219,6 +246,11 @@ The stored [OSG Topology](#osg-topology) copy has six more: `topology_search`,
 `get_topology_resource`, `topology_services` (by service type, VO, site, ...), `topology_downtimes`,
 `topology_links` (which inventory endpoints Topology registers, and which it does not) and
 `topology_status`.
+The inventory is also an MCP server with five read-only tools: `search_inventory` (the search
+box, same query language and the same three groups), `get_endpoint` (one endpoint with each
+version's evidence), `software_versions` (every version of one product and where it runs),
+`inventory_status` (sync, render and scan health) and `service_versions` (what external OSG
+services advertise, see [External services](#external-services)).
 
 Tool results go to whichever model the MCP client uses, and the inventory is a list of
 internet-facing software versions, so pick the client accordingly.

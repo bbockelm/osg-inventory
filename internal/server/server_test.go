@@ -618,3 +618,49 @@ func TestReadOnly(t *testing.T) {
 }
 
 var _ fs.FS = webExport()
+
+func TestObservationsAPI(t *testing.T) {
+	f := newFixture(t, true)
+	_, body := f.get("/api/observations")
+	res := decode[model.ObservationsResult](t, body)
+	eq(t, "no observations yet", len(res.Observations)+len(res.Sources), 0)
+	if res.Census != nil {
+		t.Errorf("census before any poll: %+v", res.Census)
+	}
+
+	d, err := db.Open(context.Background(), f.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Observe(t, d)
+	_ = d.Close()
+
+	res2, body := f.get("/api/observations")
+	eq(t, "status", res2.Code, 200)
+	res = decode[model.ObservationsResult](t, body)
+	eq(t, "sources", len(res.Sources), 3)
+	eq(t, "observations", len(res.Observations), 5)
+	if res.Census == nil || res.Census.Totals.Startds != 13 || res.Census.ByOS[1].Value != "CentOS7" {
+		t.Errorf("census %+v", res.Census)
+	}
+	if !strings.Contains(body, `"fqdn":"ce1.example.org"`) || !strings.Contains(body, `"byCondorVersion"`) {
+		t.Errorf("body %s", body)
+	}
+
+	_, body = f.get("/api/observations?software=htcondor-ce&q=ce2&census=0")
+	res = decode[model.ObservationsResult](t, body)
+	if len(res.Observations) != 1 || res.Observations[0].FQDN != "ce2.example.org" || res.Census != nil {
+		t.Errorf("filtered %s", body)
+	}
+	_, body = f.get("/api/observations?source=pelican&service=cache")
+	eq(t, "cache", len(decode[model.ObservationsResult](t, body).Observations), 1)
+
+	res3 := f.do(http.MethodPost, "/api/observations")
+	eq(t, "post", res3.Code, http.StatusMethodNotAllowed)
+}
+
+func TestObservationsAPINoData(t *testing.T) {
+	f := newFixture(t, false)
+	res, _ := f.get("/api/observations")
+	eq(t, "status", res.Code, http.StatusServiceUnavailable)
+}

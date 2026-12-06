@@ -17,6 +17,7 @@ func load(t *testing.T, env map[string]string) WorkerEnv {
 
 func TestLoadWorkerEnvDefaults(t *testing.T) {
 	e := load(t, map[string]string{"INVENTORY_CONFIG": "/c.yaml"})
+	e.Observe = nil // TestObserveDefaults
 	want := WorkerEnv{
 		InventoryConfig: "/c.yaml",
 		SyncInterval:    10 * time.Minute,
@@ -54,6 +55,7 @@ func TestLoadWorkerEnvOverrides(t *testing.T) {
 		"TMP_DIR":          "/scratch",
 		"NRP_API_BASE":     "http://llm/v1",
 		"EVENT_RETENTION":  "0d",
+		"OBSERVE_SOURCES":  "none",
 	})
 	want := WorkerEnv{
 		InventoryConfig: "/c.yaml",
