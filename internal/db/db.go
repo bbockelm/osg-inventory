@@ -27,7 +27,7 @@ import (
 )
 
 // SchemaVersion is the user_version the migrations bring a database to.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 const schemaV1 = `
 CREATE TABLE sync_runs (
@@ -262,7 +262,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	steps := []string{schemaV1, schemaV2, schemaV3}
+	steps := []string{schemaV1, schemaV2, schemaV3, schemaEOL}
 	for i, stmt := range steps {
 		target := i + 1
 		if version >= target {

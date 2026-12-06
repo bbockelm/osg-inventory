@@ -56,6 +56,36 @@ type WorkerEnv struct {
 	RegistryAuth    string
 	DependencyTrack *DependencyTrackConfig
 	Backup          *BackupConfig
+	// EOL is set unless EOL_ENABLED is false: the worker keeps an endoflife.date catalogue and
+	// evaluates end-of-life status.
+	EOL *EOLConfig
+}
+
+// EOLConfig configures the end-of-life evaluation.
+type EOLConfig struct {
+	// API is the endoflife.date API v1 base URL, without a trailing slash.
+	API string
+	// RefreshInterval is how often the catalogue is fetched.
+	RefreshInterval time.Duration
+}
+
+func loadEOL(getenv Getenv) (*EOLConfig, error) {
+	switch strings.ToLower(strings.TrimSpace(opt(getenv, "EOL_ENABLED"))) {
+	case "", "true", "1", "yes", "on":
+	case "false", "0", "no", "off":
+		return nil, nil
+	default:
+		return nil, errorf("EOL_ENABLED must be true or false")
+	}
+	interval, err := durationVar(getenv, "EOL_REFRESH_INTERVAL", "24h")
+	if err != nil {
+		return nil, err
+	}
+	api := strings.TrimRight(strings.TrimSpace(orDefault(opt(getenv, "EOL_API_URL"), "https://endoflife.date/api/v1")), "/")
+	if u, err := url.Parse(api); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, errorf("EOL_API_URL must be an http(s) URL")
+	}
+	return &EOLConfig{API: api, RefreshInterval: interval}, nil
 }
 
 // Getenv looks up an environment variable; os.Getenv fits.
@@ -120,6 +150,10 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 	e.TmpDir = orDefault(opt(getenv, "TMP_DIR"), e.WorkDir+"/tmp")
 	e.SbomDir = e.WorkDir + "/sboms"
 	e.RegistryAuth = opt(getenv, "REGISTRY_AUTH")
+
+	if e.EOL, err = loadEOL(getenv); err != nil {
+		return e, err
+	}
 
 	if dtURL, dtKey := opt(getenv, "DT_URL"), opt(getenv, "DT_API_KEY"); dtURL != "" && dtKey != "" {
 		interval, err := durationVar(getenv, "DT_PUSH_INTERVAL", "1h")

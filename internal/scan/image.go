@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/djw8605/osg-inventory/internal/model"
 	"github.com/djw8605/osg-inventory/internal/ordjson"
 )
 
@@ -58,6 +59,9 @@ type Package struct {
 type SbomResult struct {
 	SyftVersion string
 	Packages    []Package
+	// OS is the image's operating system release and distribution packages with their origin
+	// (nil when the result did not come from a syft-json document).
+	OS *model.OSFacts
 }
 
 // ImageTools resolves, inspects, pulls and catalogues container images.
@@ -155,11 +159,44 @@ type syftDoc struct {
 		Locations []struct {
 			Path string `json:"path"`
 		} `json:"locations"`
+		// Metadata differs per package type; osPackage reads it for rpm, deb and apk.
+		Metadata json.RawMessage `json:"metadata"`
 	} `json:"artifacts"`
+	Distro *struct {
+		ID         string   `json:"id"`
+		VersionID  string   `json:"versionID"`
+		Name       string   `json:"name"`
+		PrettyName string   `json:"prettyName"`
+		IDLike     []string `json:"idLike"`
+	} `json:"distro"`
+}
+
+// osPackageMeta is the part of syft's rpm-db-entry, dpkg-db-entry and apk-db-entry metadata
+// that says where a package came from.
+type osPackageMeta struct {
+	Vendor          string `json:"vendor"`
+	Maintainer      string `json:"maintainer"`
+	ModularityLabel string `json:"modularityLabel"`
+}
+
+// osPackage returns a distribution package's origin facts; ok is false for other package
+// types.
+func osPackage(p Package, meta json.RawMessage) (model.OSPackage, bool) {
+	switch p.Type {
+	case "rpm", "deb", "apk":
+	default:
+		return model.OSPackage{}, false
+	}
+	out := model.OSPackage{Name: p.Name, Version: p.Version, Type: p.Type}
+	var m osPackageMeta
+	if len(meta) > 0 && json.Unmarshal(meta, &m) == nil {
+		out.Vendor, out.Maintainer, out.Module = m.Vendor, m.Maintainer, m.ModularityLabel
+	}
+	return out, true
 }
 
 // CompactSyft keeps the syft version and each package's name, version, type and locations from
-// a syft-json document.
+// a syft-json document, and in OS the distribution release and packages with their origin.
 func CompactSyft(syftJSON []byte) (SbomResult, error) {
 	var d syftDoc
 	if err := json.Unmarshal(syftJSON, &d); err != nil {
@@ -168,6 +205,10 @@ func CompactSyft(syftJSON []byte) (SbomResult, error) {
 	out := SbomResult{SyftVersion: "unknown", Packages: make([]Package, 0, len(d.Artifacts))}
 	if d.Descriptor.Version != nil {
 		out.SyftVersion = *d.Descriptor.Version
+	}
+	out.OS = &model.OSFacts{Packages: []model.OSPackage{}}
+	if x := d.Distro; x != nil && x.ID != "" {
+		out.OS.Distro = &model.OSRelease{ID: x.ID, VersionID: x.VersionID, Name: x.Name, PrettyName: x.PrettyName, IDLike: x.IDLike}
 	}
 	for _, a := range d.Artifacts {
 		p := Package{Name: a.Name, Type: "unknown", Locations: make([]string, len(a.Locations))}
@@ -181,6 +222,9 @@ func CompactSyft(syftJSON []byte) (SbomResult, error) {
 			p.Locations[i] = l.Path
 		}
 		out.Packages = append(out.Packages, p)
+		if op, ok := osPackage(p, a.Metadata); ok {
+			out.OS.Packages = append(out.OS.Packages, op)
+		}
 	}
 	return out, nil
 }

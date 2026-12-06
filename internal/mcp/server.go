@@ -1,5 +1,5 @@
-// Package mcp serves the inventory database, read-only, as an MCP server with four tools:
-// search_inventory, get_endpoint, software_versions and inventory_status. The same server runs
+// Package mcp serves the inventory database, read-only, as an MCP server with the tools
+// search_inventory, get_endpoint, software_versions, inventory_status and eol_report. The same server runs
 // over stdio (the mcp subcommand) and over streamable HTTP (mounted at /mcp by the web server).
 package mcp
 
@@ -155,6 +155,7 @@ func NewServer(src Source, opts Options) *sdk.Server {
 		InputSchema: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{}},
 		Annotations: readOnly(),
 	}, t.inventoryStatus)
+	addEOLTools(s, t)
 	return s
 }
 

@@ -63,6 +63,7 @@ func New(o Options) *Server {
 	mux := http.NewServeMux()
 	mux.Handle("/api/inventory", getOnly(s.inventory))
 	mux.Handle("/api/status", getOnly(s.status))
+	mux.Handle("/api/eol", getOnly(s.eolReport))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

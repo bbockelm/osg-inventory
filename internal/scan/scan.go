@@ -179,6 +179,11 @@ func (s *session) facts(ctx context.Context, d *db.DB, ref string, now time.Time
 		if err := d.PutSbom(ctx, digest, db.Sbom{SyftVersion: res.SyftVersion, ImageConfig: cfgJSON, Packages: pkgJSON}, now); err != nil {
 			return nil, err
 		}
+		if res.OS != nil {
+			if err := d.PutOSFacts(ctx, digest, *res.OS, now); err != nil {
+				return nil, err
+			}
+		}
 		return &ImageFacts{Ref: ref, Digest: digest, Config: cfg, Packages: res.Packages}, nil
 	}
 	f := &ImageFacts{Ref: ref, Digest: digest}

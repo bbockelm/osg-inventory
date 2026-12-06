@@ -18,6 +18,7 @@ import (
 	"github.com/djw8605/osg-inventory/internal/config"
 	"github.com/djw8605/osg-inventory/internal/db"
 	"github.com/djw8605/osg-inventory/internal/dtrack"
+	"github.com/djw8605/osg-inventory/internal/eol"
 	"github.com/djw8605/osg-inventory/internal/model"
 	"github.com/djw8605/osg-inventory/internal/scan"
 )
@@ -173,6 +174,13 @@ func (w *Worker) Run(ctx context.Context) error {
 	if dt := w.Env.DependencyTrack; dt != nil {
 		start(func() {
 			Loop(ctx, dt.Interval, w.dtStep(d, dt), func(err error) { w.Log.Error("dt.error", "url", dt.URL, "error", errMsg(err)) })
+		})
+	}
+	if ec := w.Env.EOL; ec != nil {
+		deps := eol.Deps{API: ec.API, RefreshEvery: ec.RefreshInterval, HTTP: w.HTTP, Now: w.Now, Log: w.Log}
+		start(func() {
+			Loop(ctx, eol.StepInterval, func(ctx context.Context) (time.Duration, error) { return 0, eol.Step(ctx, d, deps) },
+				func(err error) { w.Log.Error("eol.error", "error", errMsg(err)) })
 		})
 	}
 	if bk := w.Env.Backup; bk != nil {

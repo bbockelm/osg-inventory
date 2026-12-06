@@ -88,6 +88,9 @@ Worker environment:
 | `BACKUP_S3_SECRET_ACCESS_KEY` | | Secret key for that bucket (required with `BACKUP_S3_URL`) |
 | `BACKUP_S3_REGION` | `us-east-1` | Region the requests are signed for |
 | `BACKUP_INTERVAL` | `6h` | Time between snapshots |
+| `EOL_ENABLED` | `true` | Keep an [endoflife.date](https://endoflife.date) catalogue and evaluate end-of-life status (see [End of life](#end-of-life)); `false` turns it off |
+| `EOL_API_URL` | `https://endoflife.date/api/v1` | endoflife.date API v1 base URL |
+| `EOL_REFRESH_INTERVAL` | `24h` | How often the catalogue is fetched (one request for every product); a failed fetch keeps the cached one and is retried after an hour |
 
 Web (`serve`) environment:
 
@@ -121,6 +124,36 @@ MCP over HTTP (`serve`; off unless `PUBLIC_URL` is set, see [MCP](#mcp)):
 The container image sets `DB_PATH=/data/inventory.db`, `WORK_DIR=/data/work`,
 `AUTH_DB_PATH=/data/auth.db` and `HOME=/data/home`, so everything the processes write is on the
 `/data` volume, the SSH `known_hosts` file included.
+
+## End of life
+
+The worker caches the [endoflife.date](https://endoflife.date) catalogue (API v1, `/products/full`,
+one request a day) in the database and, every 10 minutes when scans, SBOMs, the catalogue or the
+date changed, works out the end-of-life status of each scanned image's operating system and of
+each software component. `GET /api/eol` and the MCP tool `eol_report` read the result; neither
+calls endoflife.date. A status is `eol`, `approaching` (end of life within 180 days), `supported`,
+`distro-supported` or `unknown`, with the basis it comes from and a sentence explaining it:
+
+| Basis | When | Status from |
+| --- | --- | --- |
+| `distro` | The component is a distribution package (rpm, deb, apk in the image's SBOM) built by the image's distribution (rpm `Vendor` of RHEL, AlmaLinux, Rocky, CentOS, Oracle, Fedora, Amazon, SUSE; deb and apk of Debian, Ubuntu, Alpine) | The distribution release: openssl 1.1.1 from RHEL 8 is `distro-supported` until RHEL 8's end of life, not end-of-life with upstream 1.1.1. Each image's OS row (`kind: os`) has this basis too |
+| `distro-module` | A RHEL AppStream module package (syft's `modularityLabel`) | `unknown` unless the distribution release has ended: module streams have shorter lifecycles endoflife.date does not list; the reason gives upstream's status |
+| `third-party` | A distribution package the distribution did not build: EPEL (`Vendor: Fedora Project` in a RHEL-family image), the OSG repository (`Koji`), vendor repositories (nginx.org, Docker, PGDG, recognised in deb versions) | Upstream's lifecycle |
+| `upstream` | Not a distribution package, or a different version than the distribution's (built from source, language packages, static binaries) | The upstream product's release cycle for that version |
+| `none` | No endoflife.date product | `unknown` |
+
+A component maps to a product only by exact name, alias, the product's purl identifiers or the
+table in [`internal/eol/products.json`](internal/eol/products.json); it needs a trusted version
+(not unverified or low-confidence) for an upstream verdict. Scans record the OS release and each
+distribution package's vendor, maintainer and module from syft; images catalogued before that
+get their OS from release packages (`redhat-release`, `alpine-release`, Debian's `base-files`) and
+rpm-backed components stay `unknown` until the image's SBOM is refreshed (`RESCAN_AFTER`).
+Ubuntu's `main`/`universe` split and Alpine's `main`/`community` split are not in the SBOM, so
+their packages count as the distribution's.
+
+`GET /api/eol?status=eol,approaching&basis=&kind=os|component&endpoint=<key>&name=&limit=`
+returns the catalogue's state, counts per status, groups per product release with the number of
+endpoints, and the items (end-of-life first).
 
 ## Backups
 
@@ -156,10 +189,10 @@ snapshot left off: the next sync brings the endpoints up to date, and scans olde
 
 ## MCP
 
-The inventory is also an MCP server with four read-only tools: `search_inventory` (the search
+The inventory is also an MCP server with five read-only tools: `search_inventory` (the search
 box, same query language and the same three groups), `get_endpoint` (one endpoint with each
-version's evidence), `software_versions` (every version of one product and where it runs) and
-`inventory_status` (sync, render and scan health).
+version's evidence), `software_versions` (every version of one product and where it runs),
+`inventory_status` (sync, render and scan health) and `eol_report` (see [End of life](#end-of-life)).
 
 Tool results go to whichever model the MCP client uses, and the inventory is a list of
 internet-facing software versions, so pick the client accordingly.
