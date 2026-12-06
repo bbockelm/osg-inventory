@@ -1,14 +1,13 @@
 # Test, then build the container image and publish it to GitHub Container Registry:
-#   ghcr.io/<owner>/osg-inventory:<version>   from a tag vX.Y.Z (also X.Y)
-#   ghcr.io/<owner>/osg-inventory:main         and :latest, and :sha-<short>, from the main branch
-# Pull requests run the tests and build the image without publishing it.
-# linux/amd64 only: what tiger runs. The Dockerfile also builds arm64 (e.g. on a Mac) for local use.
+#   ghcr.io/<owner>/osg-inventory:main and :sha-<short>, from the main branch.
+# Pull requests run the tests and build the image without publishing it. Release images
+# (:X.Y.Z, :X.Y, :latest) and binaries come from release.yml when a GitHub Release is published.
+# linux/amd64 only here: what tiger runs.
 name: Container image
 
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -21,9 +20,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    name: Lint and type check
+  go:
+    name: Go (vet, race tests, golangci-lint)
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; exit 1; fi
+      - run: go vet ./...
+      - run: go test -race ./...
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+
+  web:
+    name: Web UI (lint, type check, static export, embedded-assets tests)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,12 +54,25 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run build
+        env:
+          NODE_ENV: production
+      # The TestEmbedded_* tests compile only with -tags embed_frontend and pass only with the
+      # export staged into internal/server/webui/dist, so no other step runs them. Here, against
+      # the export the step above just built; the script fails on any skip.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test embedded assets
+        working-directory: .
+        run: bash .github/scripts/embedded-assets-tests.sh
 
   test:
-    name: Test suite (in the image's test target, with the pinned CLI tools)
+    name: Test suite (in the image's test target)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +91,7 @@ jobs:
 
   image:
     name: Build and publish
-    needs: [checks, test]
+    needs: [go, web, test]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -78,17 +113,19 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=ref,event=branch
             type=sha,format=short,enable={{is_default_branch}}
-            type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=pr
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: runtime
           platforms: linux/amd64
+          # The version the MCP server reports: the branch (main) or pr-N.
+          # Both go to `make build-embedded` in the Dockerfile's build stage.
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

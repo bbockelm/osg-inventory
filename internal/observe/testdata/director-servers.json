@@ -1,0 +1,10 @@
+[
+  {"name": "origin1.example.org", "serverId": "o1", "storageType": "posix", "url": "https://origin1.example.org:8443",
+   "webUrl": "https://origin1.example.org:8444", "type": "Origin", "healthStatus": "OK", "serverStatus": "ok",
+   "fromTopology": false, "namespacePrefixes": ["/example/data"], "version": "7.27.2"},
+  {"name": "CACHE-1", "serverId": "c1", "storageType": "", "url": "https://Cache1.Example.org:8443",
+   "webUrl": "https://cache1.example.org:8444", "type": "Cache", "healthStatus": "Error", "serverStatus": "critical",
+   "fromTopology": false, "version": "26.0.2"},
+  {"name": "TOPOLOGY-ORIGIN", "url": "http://xrootd.example.edu:1094", "type": "Origin", "fromTopology": true, "version": ""},
+  {"name": "no-url", "url": "", "type": "Cache", "version": "7.0.0"}
+]

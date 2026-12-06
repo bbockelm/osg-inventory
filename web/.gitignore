@@ -1,0 +1,12 @@
+/node_modules
+/.next/
+/out/
+*.tsbuildinfo
+next-env.d.ts
+.env*
+
+# Browser tests (make e2e)
+/e2e-shots/
+/test-results/
+/playwright-report/
+/blob-report/
