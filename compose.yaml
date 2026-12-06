@@ -12,10 +12,12 @@ x-image: &image
   image: osg-inventory:local
   build:
     context: .
+    target: runtime
 
 services:
   web:
     <<: *image
+    command: ["osg-inventory", "serve"]
     ports:
       - "${WEB_PORT:-3000}:3000"
     environment:
@@ -28,7 +30,7 @@ services:
 
   worker:
     <<: *image
-    command: ["node", "dist/worker/cli.cjs"]
+    command: ["osg-inventory", "worker"]
     env_file:
       - path: .env
         required: false
@@ -36,11 +38,8 @@ services:
       INVENTORY_CONFIG: /app/config/inventory.yaml
       DB_PATH: /data/inventory.db
       WORK_DIR: /data/work
+      # Read the checkout in place (only its HEAD commit and files); the worker never fetches it.
       REPO_PATH: /repo
-      # The checkout is owned by your host user; let git read it anyway.
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: safe.directory
-      GIT_CONFIG_VALUE_0: "*"
     volumes:
       - data:/data
       - ${GITOPS_REPO:-../tiger-osg-config}:/repo:ro

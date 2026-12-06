@@ -41,16 +41,52 @@ kubectl create secret generic osg-inventory-oauth2 --namespace NAMESPACE --dry-r
   | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-oauth2.sealed.yaml
 ```
 
+## Backup bucket (optional)
+
+Credentials for the S3-compatible bucket that `BACKUP_S3_URL` names. The key needs to write
+objects under the configured prefix; it does not need to list or delete. Use a bucket that is not
+hosted on tiger.
+
+```bash
+kubectl create secret generic osg-inventory-backup --namespace NAMESPACE --dry-run=client \
+  --from-literal=access-key-id="$ACCESS_KEY_ID" \
+  --from-literal=secret-access-key="$SECRET_ACCESS_KEY" -o json \
+  | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-backup.sealed.yaml
+```
+
+## MCP over HTTP (optional)
+
+Only with the MCP block in `deployment.yaml` and the `skip_auth_routes` in
+`oauth2-proxy-helmrelease.yaml`. The inventory signs MCP clients in through the same CILogon
+client as oauth2-proxy: add a second redirect URL to it, `https://CHANGE-ME.osg-htc.org/mcp/oauth2/callback`
+(CILogon's client page; the `groups` claim set up above serves both).
+
+The key-encryption key protects the authorization server's signing secrets in `AUTH_DB_PATH`
+(`/data/auth.db`). Losing it makes that database unusable: every MCP client signs in again after
+it is deleted. The key goes straight into the sealed secret, never into a file or the terminal.
+
+```bash
+openssl rand -hex 32 | kubectl create secret generic osg-inventory-mcp-kek --namespace NAMESPACE \
+  --dry-run=client --from-file=kek=/dev/stdin -o json \
+  | kubeseal -o yaml --cert tiger-cert.pem > osg-inventory-mcp-kek.sealed.yaml
+```
+
+To replace it, add a second key (`kek-new`) to the secret, list both files in `AUTH_KEK_FILE`
+(`/secrets/mcp-kek/kek,/secrets/mcp-kek/kek-new`), restart once, then remove the old one.
+
 ## Network egress
 
 osgdev denies all pod traffic unless a policy allows it, so [`networkpolicy.yaml`](networkpolicy.yaml)
-opens what the worker needs: SSH (22) and HTTPS (443) to public IPv4 addresses, plus DNS. That covers:
+opens what the pod needs: SSH (22) and HTTPS (443) to public IPv4 addresses, plus DNS. That covers:
 
 - `github.com:22` (git over SSH)
 - `ellm.nrp-nautilus.io:443` (NRP LLM API)
 - the container registries the inventoried images live in (hub.opensciencegrid.org,
   docker.io, quay.io, ghcr.io, docker.elastic.co, registry.developers.crunchydata.com, ...)
 - Helm chart repositories referenced by HelmReleases (see `config/inventory.yaml`; all HTTPS or OCI)
+- the backup bucket, when `BACKUP_S3_URL` is set
+- with MCP over HTTP: `cilogon.org:443`, and the client metadata documents MCP clients name by
+  HTTPS URL (any public host)
 
 Policies cannot name hosts, so a new destination on another port (a registry on :5000, a chart
 repository over plain HTTP) needs that port added to the `osg-inventory-egress` policy.

@@ -19,41 +19,88 @@ spec:
     spec:
       # A scan in flight may be pulling an image; give it time to clean up.
       terminationGracePeriodSeconds: 60
+      # uid/gid 1000 own the files on the data volume (the image runs as 1000 too). HOME is
+      # /data/home (set in the image): the worker keeps GitHub's SSH host key there.
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:
         # Public image published by .github/workflows/container.yml: a tag vX.Y.Z becomes :X.Y.Z
-        # (no pull secret needed). Keep web and worker on the same tag.
+        # (no pull secret needed). Keep web and worker on the same tag; these commands need a
+        # release with the Go binary (0.1.0 and 0.2.0 are the Node.js image).
         - name: web
-          image: ghcr.io/djw8605/osg-inventory:0.1.0
+          image: ghcr.io/djw8605/osg-inventory:CHANGE-ME
+          command: ["osg-inventory", "serve"]
           ports:
             - name: http
               containerPort: 3000
           env:
             - name: DB_PATH
               value: /data/inventory.db
+            # Optional: MCP over HTTP at https://CHANGE-ME.osg-htc.org/mcp, for MCP clients whose
+            # users sign in with CILogon and are in OIDC_ALLOWED_GROUPS (README, "MCP"). /mcp stays
+            # off while PUBLIC_URL is unset. Turn it on together with the mcp-kek volume below, the
+            # skip_auth_routes in oauth2-proxy-helmrelease.yaml, and the KEK secret and redirect URL
+            # in sealed-secrets.README.md. Outbound it needs cilogon.org:443 and HTTPS to the hosts
+            # of MCP clients' metadata documents, which networkpolicy.yaml already allows.
+            # - name: PUBLIC_URL
+            #   value: https://CHANGE-ME.osg-htc.org
+            # # The CILogon client of oauth2-proxy, with PUBLIC_URL/mcp/oauth2/callback added to its
+            # # redirect URLs.
+            # - name: OIDC_CLIENT_ID
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: osg-inventory-oauth2
+            #       key: client-id
+            # - name: OIDC_CLIENT_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: osg-inventory-oauth2
+            #       key: client-secret
+            # # The same group as oauth2-proxy's allowed_groups, fully qualified
+            # # (e.g. CO:COU:OSG-Staff:members:active). Never leave this open to every CILogon account.
+            # - name: OIDC_ALLOWED_GROUPS
+            #   value: CHANGE-ME
+            # - name: OIDC_GROUPS_CLAIM
+            #   value: groups
+            # - name: OIDC_USERNAME_CLAIM
+            #   value: eppn
+            # # Optional: only these identity providers (CILogon's "idp" claim, exact match).
+            # - name: OIDC_ALLOWED_IDPS
+            #   value: https://CHANGE-ME/idp/shibboleth
+            # - name: AUTH_DB_PATH
+            #   value: /data/auth.db
+            # - name: AUTH_KEK_FILE
+            #   value: /secrets/mcp-kek/kek
+            # # Every proxy in front of the server: Traefik and oauth2-proxy, both on the pod
+            # # network. "private" covers it; the cluster's pod CIDR is narrower.
+            # - name: AUTH_TRUSTED_PROXIES
+            #   value: private
           securityContext: &hardened
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
           readinessProbe:
             httpGet:
-              path: /status
+              path: /healthz
               port: http
             periodSeconds: 30
           resources:
-            requests: { cpu: 100m, memory: 256Mi }
+            requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 1Gi }
           volumeMounts:
             - name: data
               mountPath: /data
+            # - name: mcp-kek
+            #   mountPath: /secrets/mcp-kek
+            #   readOnly: true
         - name: worker
-          image: ghcr.io/djw8605/osg-inventory:0.1.0
-          command: ["node", "dist/worker/cli.cjs"]
+          image: ghcr.io/djw8605/osg-inventory:CHANGE-ME
+          command: ["osg-inventory", "worker"]
           securityContext: *hardened
           env:
             - name: INVENTORY_CONFIG
@@ -62,9 +109,8 @@ spec:
               value: /data/inventory.db
             - name: WORK_DIR
               value: /data/work
-            # Pulled image layouts live on scratch space, never on the database volume.
-            # A subdirectory, not the mount point: up to 0.1.0 the worker deletes and recreates
-            # TMP_DIR at startup, and uid 1000 cannot remove /scratch itself (EACCES).
+            # Pulled image layouts live on scratch space, never on the database volume. The worker
+            # empties this directory at startup.
             - name: TMP_DIR
               value: /scratch/tmp
             - name: GIT_SSH_KEY_PATH
@@ -97,6 +143,23 @@ spec:
             #       key: api-key
             # - name: DT_PUSH_INTERVAL
             #   value: 1h
+            # Optional: upload database snapshots to an S3-compatible bucket off this cluster
+            # (README, "Backups"; the secret is in sealed-secrets.README.md). HTTPS on 443 to a
+            # public address is already allowed by networkpolicy.yaml.
+            # - name: BACKUP_S3_URL
+            #   value: https://CHANGE-ME/osg-inventory-backup/osgdev
+            # - name: BACKUP_S3_ACCESS_KEY_ID
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: osg-inventory-backup
+            #       key: access-key-id
+            # - name: BACKUP_S3_SECRET_ACCESS_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: osg-inventory-backup
+            #       key: secret-access-key
+            # - name: BACKUP_INTERVAL
+            #   value: 6h
             # Optional: docker config JSON for private registry projects.
             # - name: REGISTRY_AUTH
             #   value: /secrets/registry/config.json
@@ -128,3 +191,9 @@ spec:
           secret:
             secretName: osg-inventory-deploy-key
             defaultMode: 0400
+        # MCP over HTTP: the key-encryption key that protects the authorization server's signing
+        # secrets in AUTH_DB_PATH. Group-readable through fsGroup, which the server accepts.
+        # - name: mcp-kek
+        #   secret:
+        #     secretName: osg-inventory-mcp-kek
+        #     defaultMode: 0440
