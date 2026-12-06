@@ -5,6 +5,7 @@
 #   make dev            serve on :8080 against data/inventory.db, for `make dev-frontend`
 #   make dev-frontend   next dev on :3000, proxying /api and /export to :8080
 #   make build-prod     bin/osg-inventory with the UI embedded (what the image ships)
+#   make e2e            build-prod, then browser tests of every page against fixture databases
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -102,7 +103,28 @@ build-embedded: ## Stage an existing web/out into the embed directory and build 
 .PHONY: clean-frontend
 clean-frontend: ## Remove frontend build artifacts
 	rm -rf $(FRONTEND_DIR)/out $(FRONTEND_DIR)/.next $(WEBUI_DIST)/*
+	rm -rf $(FRONTEND_DIR)/e2e-shots $(FRONTEND_DIR)/test-results $(FRONTEND_DIR)/playwright-report
 	@touch $(WEBUI_DIST)/.keep
+
+# --- Browser tests ---
+#
+# web/e2e (Playwright, Chromium) opens every page at desktop and phone width, light and dark,
+# against three servers of bin/osg-inventory: a full fixture database, one with only a GitOps
+# sync, and none (503s). The fixtures are synthetic (example.org hosts) and written without
+# network access. Screenshots go to web/e2e-shots. Needs `make frontend-install` first.
+
+E2E_DATA ?= data/e2e
+
+.PHONY: e2e-fixtures
+e2e-fixtures: ## Write the browser tests' databases (full.db, bare.db) into E2E_DATA
+	@mkdir -p $(E2E_DATA)
+	go run ./internal/dbtest/cmd/fixturedb -out $(E2E_DATA)/full.db
+	go run ./internal/dbtest/cmd/fixturedb -out $(E2E_DATA)/bare.db -bare
+
+.PHONY: e2e
+e2e: build-prod e2e-fixtures ## Browser tests of every page against the embedded UI (screenshots in web/e2e-shots)
+	cd $(FRONTEND_DIR) && npx playwright install --only-shell chromium
+	cd $(FRONTEND_DIR) && E2E_BIN=$(abspath $(BIN)) E2E_DATA=$(abspath $(E2E_DATA)) npx playwright test
 
 .PHONY: clean
 clean: clean-frontend ## Remove bin/ and the frontend build artifacts

@@ -8,6 +8,9 @@ web/.next
 web/out
 web/*.tsbuildinfo
 web/next-env.d.ts
+web/e2e-shots
+web/test-results
+web/playwright-report
 internal/server/webui/dist
 bin
 data
