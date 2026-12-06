@@ -131,6 +131,11 @@ function words(key: string): string {
 
 /** Facts about an external endpoint already shown elsewhere in its details, left out of the Topology list. */
 const SHOWN_KEYS = new Set([
+  "commit",
+  "services",
+  "file",
+  "resourceGroup",
+  "facility",
   "resource",
   "name",
   "site",
@@ -151,14 +156,20 @@ const KEY_LABELS: Record<string, string> = { vos: "VOs", uri: "URI", resourceFqd
 
 function Registered({ ep, now }: { ep: EndpointView; now: string }) {
   const registered = ep.namespace !== "unregistered";
-  const topo = ep.detail.topology ?? {};
+  const raw = ep.detail.topology ?? {};
+  // The detail lists every Topology service merged into this endpoint; older details were flat.
+  const services: Record<string, unknown>[] = Array.isArray(raw.services)
+    ? (raw.services as Record<string, unknown>[])
+    : [raw];
+  const topo = services.find((s) => typeof s.port === "number") ?? services[0] ?? {};
   const state = [
-    topo.active === false && "inactive",
-    topo.disabled === true && "disabled",
-    topo.production === false && "not production",
-    topo.hidden === true && "hidden",
+    services.every((s) => s.active === false) && "inactive",
+    services.every((s) => s.disabled === true) && "disabled",
+    services.every((s) => s.production === false) && "not production",
+    services.every((s) => s.hidden === true) && "hidden",
   ].filter(Boolean) as string[];
   const port = typeof topo.port === "number" ? topo.port : null;
+  const types = [...new Set(services.map((s) => s.serviceType).filter((t): t is string => typeof t === "string"))];
   const extra = Object.entries(topo)
     .filter(([k]) => !SHOWN_KEYS.has(k))
     .map(([k, v]) => [k, scalarText(v)] as const)
@@ -176,7 +187,7 @@ function Registered({ ep, now }: { ep: EndpointView; now: string }) {
           )}
         </dd>
         <dt>Service</dt>
-        <dd>{ep.sourceKind}</dd>
+        <dd>{types.length > 1 ? types.join(", ") : ep.sourceKind}</dd>
         <dt>{registered ? "Resource" : "Name"}</dt>
         <dd className="mono">{registered ? <Link href={`/topology?resource=${encodeURIComponent(ep.sourceName)}`}>{ep.sourceName}</Link> : ep.sourceName}</dd>
         {port !== null && (

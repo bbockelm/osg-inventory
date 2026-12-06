@@ -159,70 +159,81 @@ function PollTable({ sources, now }: { sources: ObservationsResult["sources"]; n
   );
 }
 
+const OBSERVATIONS_SHOWN = 15;
+
 function ObservationTable({ obs, now }: { obs: ServiceObservation[]; now: string }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? obs : obs.slice(0, OBSERVATIONS_SHOWN);
   return (
-    <DataTable
-      label="Observed services"
-      rows={obs}
-      rowKey={(o) => `${o.source}|${o.fqdn}|${o.port}|${o.service}|${o.name}`}
-      columns={[
-        {
-          label: "Service",
-          className: "col-wide",
-          cell: (o) => (
-            <>
-              <span className="mono">
-                <Host value={o.port ? `${o.fqdn}:${o.port}` : o.fqdn} />
-              </span>
-              <div className="sub">
-                {o.service}
-                {o.name && o.name !== o.fqdn ? <> · {o.name}</> : null}
-                {o.attrs?.resource ? (
-                  <>
-                    {" · "}
-                    <Link href={`/topology?resource=${encodeURIComponent(o.attrs.resource)}`}>{o.attrs.resource}</Link>
-                  </>
-                ) : null}
-              </div>
-            </>
-          ),
-        },
-        {
-          label: "Software",
-          className: "col-wide",
-          cell: (o) =>
-            o.software && o.software.length > 0 ? (
-              <span className="chips">
-                {o.software.map((s) => (
-                  <span key={s.name} className="chip">
-                    <span className="n">{s.name}</span>
-                    <span className="v">{s.version}</span>
-                  </span>
-                ))}
-              </span>
-            ) : (
-              <span className="quiet">none advertised</span>
+    <>
+      <DataTable
+        label="Observed services"
+        rows={shown}
+        rowKey={(o) => `${o.source}|${o.fqdn}|${o.port}|${o.service}|${o.name}`}
+        columns={[
+          {
+            label: "Service",
+            className: "col-wide",
+            cell: (o) => (
+              <>
+                <span className="mono">
+                  <Host value={o.port ? `${o.fqdn}:${o.port}` : o.fqdn} />
+                </span>
+                <div className="sub">
+                  {o.service}
+                  {o.name && o.name !== o.fqdn ? <> · {o.name}</> : null}
+                  {o.attrs?.resource ? (
+                    <>
+                      {" · "}
+                      <Link href={`/topology?resource=${encodeURIComponent(o.attrs.resource)}`}>{o.attrs.resource}</Link>
+                    </>
+                  ) : null}
+                </div>
+              </>
             ),
-        },
-        {
-          label: "OS",
-          cell: (o) => (o.os || o.arch ? <span className="mono small">{[o.os, o.arch].filter(Boolean).join(" ")}</span> : <span className="quiet">not reported</span>),
-        },
-        {
-          label: "Seen",
-          cell: (o) => (
-            <>
-              {o.current ? formatAgo(o.lastSeen, now) : <span className="warn">last {formatAgo(o.lastSeen, now)}</span>}
-              {o.changedAt !== o.firstSeen && <div className="sub">changed {formatAgo(o.changedAt, now)}</div>}
-            </>
-          ),
-        },
-        {
-          label: "Inventory",
-          cell: (o) => <Link href={`/?q=${encodeURIComponent(o.fqdn)}`}>search</Link>,
-        },
-      ]}
-    />
+          },
+          {
+            label: "Software",
+            className: "col-wide",
+            cell: (o) =>
+              o.software && o.software.length > 0 ? (
+                <span className="chips">
+                  {o.software.map((s) => (
+                    <span key={s.name} className="chip">
+                      <span className="n">{s.name}</span>
+                      <span className="v">{s.version}</span>
+                    </span>
+                  ))}
+                </span>
+              ) : (
+                <span className="quiet">none advertised</span>
+              ),
+          },
+          {
+            label: "OS",
+            cell: (o) => (o.os || o.arch ? <span className="mono small">{[o.os, o.arch].filter(Boolean).join(" ")}</span> : <span className="quiet">not reported</span>),
+          },
+          {
+            label: "Seen",
+            cell: (o) => (
+              <>
+                {o.current ? formatAgo(o.lastSeen, now) : <span className="warn">last {formatAgo(o.lastSeen, now)}</span>}
+                {o.changedAt !== o.firstSeen && <div className="sub">changed {formatAgo(o.changedAt, now)}</div>}
+              </>
+            ),
+          },
+          {
+            label: "Inventory",
+            cell: (o) => <Link href={`/?q=${encodeURIComponent(o.fqdn)}`}>search</Link>,
+          },
+        ]}
+      />
+      {obs.length > OBSERVATIONS_SHOWN && (
+        <button type="button" className="btn-quiet more" onClick={() => setAll(!all)}>
+          {all ? `Show the first ${OBSERVATIONS_SHOWN}` : `Show all ${obs.length}`}
+        </button>
+      )}
+    </>
   );
 }
 
