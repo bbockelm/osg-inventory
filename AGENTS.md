@@ -30,7 +30,8 @@ docs/                design history
 
 - Check: `make test lint` (go test -race, gofmt, go vet, golangci-lint, eslint), `npm run typecheck`
   in `web/`, and `make test-embedded` (builds the export, stages it into
-  `internal/server/webui/dist`, runs the `TestEmbedded_*` tests). `make build-prod` is the release
+  `internal/server/webui/dist`, runs the `TestEmbedded_*` tests). `make e2e` runs the Playwright
+  browser tests of every page (`web/e2e`) against fixture databases. `make build-prod` is the release
   build; `dist/` holds only `.keep` in git.
 - The database schema and the values stored in it (endpoint keys, hashes, JSON columns) must stay
   compatible with existing databases: a new worker takes over a production file in place.

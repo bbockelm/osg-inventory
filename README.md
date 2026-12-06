@@ -488,6 +488,13 @@ A binary built with the tag but without the export compiles and serves no UI, so
 checks that the pages and `_next/static` assets are served from the embedded copy. In `web/`,
 `npm run mock` serves the export with canned API responses (see `web/scripts/mock-server.mjs`).
 
+`make e2e` builds that binary, writes synthetic fixture databases
+(`go run ./internal/dbtest/cmd/fixturedb`, example.org hosts, no network) and opens every page in
+Chromium with Playwright (`web/e2e`) at desktop and phone width, light and dark, against a full
+database, one with only a GitOps sync, and none. A page fails on a JavaScript or console error, a
+horizontal overflow, or a loading state that never ends; full-page screenshots go to
+`web/e2e-shots`. CI runs it in [`.github/workflows/e2e.yml`](.github/workflows/e2e.yml).
+
 ## Run locally with Docker
 
 `compose.yaml` runs the same image as production: the website on
