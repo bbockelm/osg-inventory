@@ -237,7 +237,7 @@ func TestMakeSnapshot(t *testing.T) {
 	if err := json.Unmarshal(snap.Files[2].Body, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.CreatedAt != t0 || m.Commit != "abc123" || m.Endpoints != 2 || m.SchemaVersion != 3 {
+	if m.CreatedAt != t0 || m.Commit != "abc123" || m.Endpoints != 2 || m.SchemaVersion != db.SchemaVersion {
 		t.Errorf("manifest %+v", m)
 	}
 	want := `{"sha256":"` + snap.Files[0].SHA256 + `","bytes":` + strconv.Itoa(len(snap.Files[0].Body)) + `}`

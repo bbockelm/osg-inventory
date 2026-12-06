@@ -131,7 +131,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	d := openMem(t)
 	ok(t, d.Migrate(ctx))
 	ok(t, d.Migrate(ctx))
-	if v := must[int](t)(d.UserVersion(ctx)); v != 3 {
+	if v := must[int](t)(d.UserVersion(ctx)); v != SchemaVersion {
 		t.Errorf("user_version = %d", v)
 	}
 }
