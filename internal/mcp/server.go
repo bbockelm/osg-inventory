@@ -164,6 +164,7 @@ func NewServer(src Source, opts Options) *sdk.Server {
 	addTopologyTools(s, t)
 	addObserveTools(s, t)
 	addExposureChecks(s, t)
+	addEOLTools(s, t)
 	return s
 }
 

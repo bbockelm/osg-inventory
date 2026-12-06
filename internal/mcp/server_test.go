@@ -154,6 +154,7 @@ func TestListTools(t *testing.T) {
 	}
 	slices.Sort(names)
 	eq(t, "tools", names, []string{
+		"eol_report",
 		"exposure_checks",
 		"get_endpoint",
 		"get_topology_resource",

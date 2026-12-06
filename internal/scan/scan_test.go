@@ -80,6 +80,9 @@ func (f *fakeImages) Sbom(_ context.Context, _ string, cdx string) (SbomResult, 
 	return SbomResult{SyftVersion: "1.0", Packages: []Package{
 		{Name: "nginx", Version: "1.27.3-r1", Type: "apk", Locations: []string{}},
 		{Name: "oauth2-proxy", Version: "v7.6.0", Type: "go-module", Locations: []string{}},
+	}, OS: &model.OSFacts{
+		Distro:   &model.OSRelease{ID: "alpine", VersionID: "3.21.3"},
+		Packages: []model.OSPackage{{Name: "nginx", Version: "1.27.3-r1", Type: "apk", Maintainer: "Jakub Jirutka <jakub@jirutka.cz>"}},
 	}}, nil
 }
 
@@ -195,6 +198,10 @@ func TestRunScanSuccess(t *testing.T) {
 	digests, _ := e.db.CurrentDigests(e.ctx, a.ID)
 	if digests["web"] != "sha256:aaa" || digests["oauth2-proxy"] != "sha256:ppp" || len(digests) != 2 {
 		t.Errorf("digests = %v", digests)
+	}
+	if facts, err := e.db.GetOSFacts(e.ctx, "sha256:aaa"); err != nil || facts == nil || facts.Distro == nil || facts.Distro.ID != "alpine" ||
+		len(facts.Packages) != 1 || facts.Packages[0].Maintainer == "" {
+		t.Errorf("os facts = %+v, %v", facts, err)
 	}
 	comps := e.components(*ep.CurrentScanID)
 	if len(comps) != 2 || comps[0].Name != "nginx" || *comps[0].Version != "1.27.3" || comps[0].Confidence != "high" || comps[0].Unverified != 0 ||

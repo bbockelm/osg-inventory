@@ -18,6 +18,10 @@ func load(t *testing.T, env map[string]string) WorkerEnv {
 func TestLoadWorkerEnvDefaults(t *testing.T) {
 	e := load(t, map[string]string{"INVENTORY_CONFIG": "/c.yaml"})
 	e.Observe = nil // TestObserveDefaults
+	if e.EOL == nil || *e.EOL != (EOLConfig{API: "https://endoflife.date/api/v1", RefreshInterval: 24 * time.Hour}) {
+		t.Errorf("EOL defaults = %+v", e.EOL)
+	}
+	e.EOL = nil
 	want := WorkerEnv{
 		InventoryConfig: "/c.yaml",
 		SyncInterval:    10 * time.Minute,
@@ -56,6 +60,7 @@ func TestLoadWorkerEnvOverrides(t *testing.T) {
 		"NRP_API_BASE":     "http://llm/v1",
 		"EVENT_RETENTION":  "0d",
 		"OBSERVE_SOURCES":  "none",
+		"EOL_ENABLED":      "false",
 	})
 	want := WorkerEnv{
 		InventoryConfig: "/c.yaml",
@@ -209,5 +214,20 @@ func TestServeEnv(t *testing.T) {
 	set := LoadServeEnv(MapEnv(map[string]string{"LISTEN_ADDR": "127.0.0.1:8080", "WEB_DIR": " /srv/web "}))
 	if set.ListenAddr != "127.0.0.1:8080" || set.WebDir != "/srv/web" {
 		t.Errorf("set: %+v", set)
+	}
+}
+
+func TestEOL(t *testing.T) {
+	e := load(t, map[string]string{"INVENTORY_CONFIG": "/c.yaml", "EOL_API_URL": "http://eol.test/api/v1/", "EOL_REFRESH_INTERVAL": "2d"})
+	if e.EOL == nil || *e.EOL != (EOLConfig{API: "http://eol.test/api/v1", RefreshInterval: 48 * time.Hour}) {
+		t.Errorf("EOL = %+v", e.EOL)
+	}
+	for _, bad := range []map[string]string{
+		{"EOL_ENABLED": "maybe"}, {"EOL_API_URL": "ftp://x"}, {"EOL_REFRESH_INTERVAL": "often"},
+	} {
+		bad["INVENTORY_CONFIG"] = "/c.yaml"
+		if _, err := LoadWorkerEnv(MapEnv(bad)); err == nil || !IsConfigError(err) {
+			t.Errorf("LoadWorkerEnv(%v) error = %v, want a config error", bad, err)
+		}
 	}
 }
