@@ -32,7 +32,11 @@ spec:
           protocol: TCP
 ---
 # Out: the worker clones tiger-osg-config over SSH (github.com:22) and uses HTTPS for the NRP LLM API,
-# container registries and chart repositories (all HTTPS or OCI on 443; see sealed-secrets.README.md).
+# container registries, chart repositories and the backup bucket (all HTTPS or OCI on 443; see
+# sealed-secrets.README.md). With MCP over HTTP turned on, the web container also connects to
+# cilogon.org:443 and fetches MCP clients' metadata documents from arbitrary public HTTPS hosts: the
+# same public-443 rule covers it (the policy selects the pod, so it applies to both containers), and
+# it keeps those fetches away from private addresses.
 # Policies cannot name hosts, so both ports are open to public addresses only: pod, service and
 # other private ranges stay closed, so the pod cannot reach anything else in the cluster.
 # CHTC's public range is not excluded, for CHTC services outside tiger. Services on tiger itself need
