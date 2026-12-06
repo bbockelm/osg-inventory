@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5"
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
@@ -39,6 +41,8 @@ type Options struct {
 	// KnownHostsPath is the known_hosts file; empty means ~/.ssh/known_hosts. Unknown hosts are
 	// added on first contact; a host whose key changed is refused.
 	KnownHostsPath string
+	// Depth limits clone and fetch to that many commits of history; 0 fetches all of it.
+	Depth int
 }
 
 // HeadCommit returns the commit HEAD points at in the checkout at dir (a repository or a linked
@@ -59,6 +63,24 @@ func HeadCommit(dir string) (string, error) {
 		return "", fmt.Errorf("resolve HEAD of %s: %w", dir, err)
 	}
 	return ref.Hash().String(), nil
+}
+
+// CommitTime returns the committer time of commit hash in the checkout at dir, reading the
+// object store as HeadCommit does (the config is not parsed).
+func CommitTime(dir, hash string) (time.Time, error) {
+	gitDir, commonDir, err := gitDirs(dir)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("open repository %s: %w", dir, err)
+	}
+	fsys := osfs.New(gitDir)
+	if commonDir != "" {
+		fsys = dotgit.NewRepositoryFilesystem(fsys, osfs.New(commonDir))
+	}
+	c, err := object.GetCommit(filesystem.NewStorage(fsys, cache.NewObjectLRUDefault()), plumbing.NewHash(hash))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read commit %s in %s: %w", hash, dir, err)
+	}
+	return c.Committer.When, nil
 }
 
 // gitDirs finds the git directory of a checkout and, for a linked worktree, the common
@@ -123,6 +145,7 @@ func clone(ctx context.Context, o Options, auth transport.AuthMethod) error {
 		ReferenceName: plumbing.NewBranchReferenceName(o.Branch),
 		SingleBranch:  true,
 		Tags:          git.NoTags,
+		Depth:         o.Depth,
 	})
 	if err != nil {
 		// Leave no half-made checkout behind: the next sync would take it for a clone.
@@ -146,6 +169,7 @@ func update(ctx context.Context, o Options, auth transport.AuthMethod) error {
 		Auth:       auth,
 		Tags:       git.NoTags,
 		Force:      true,
+		Depth:      o.Depth,
 	})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return fmt.Errorf("fetch %s (branch %s): %w", o.URL, o.Branch, err)

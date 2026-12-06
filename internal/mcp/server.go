@@ -155,6 +155,7 @@ func NewServer(src Source, opts Options) *sdk.Server {
 		InputSchema: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{}},
 		Annotations: readOnly(),
 	}, t.inventoryStatus)
+	addTopologyTools(s, t)
 	return s
 }
 
