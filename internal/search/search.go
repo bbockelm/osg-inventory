@@ -1,8 +1,8 @@
 // Package search implements the inventory's query language and the three-way verdict a software
 // search gives each endpoint.
 //
-// A query is whitespace-separated terms, all of which must hold. origin:<origin> and
-// eol:<status> are filter terms (see FilterOrigin, FilterEOL). Another term shaped like
+// A query is whitespace-separated terms, all of which must hold. origin:<origin>, eol:<status>
+// and repo:<name> are filter terms (see FilterOrigin, FilterEOL, FilterRepo). Another term shaped like
 // name<op>version (op one of < <= > >= = != :) is a software term; anything else, including
 // URLs, host:port and dotted names, is free text matched case-insensitively against the
 // endpoint's address, cluster, namespace, key, image, summary, hosts and component names.
@@ -25,12 +25,16 @@ const (
 	// FilterEOL keeps endpoints with an end-of-life evaluation of a status: eol:yes (or eol:eol),
 	// eol:approaching, eol:unknown, eol:supported, eol:distro-supported.
 	FilterEOL = "eol"
+	// FilterRepo keeps endpoints of one repository of a multi-repository inventory: repo:<name>.
+	FilterRepo = "repo"
 )
 
 // Row is what the search looks at in an endpoint.
 type Row struct {
 	// Origin is model.OriginGitOps or model.OriginExternal ("" counts as GitOps).
-	Origin       string
+	Origin string
+	// Repo is the repository of a multi-repository inventory.
+	Repo         string
 	Address      string
 	Cluster      string
 	Namespace    string
@@ -50,6 +54,7 @@ type Row struct {
 func ViewRow(v *model.EndpointView) Row {
 	r := Row{
 		Origin:       v.Origin,
+		Repo:         v.Repo,
 		EOLStatuses:  v.EOLStatuses,
 		Address:      v.Address,
 		Cluster:      v.Cluster,
@@ -84,7 +89,7 @@ type Result[T any] struct {
 var componentTerm = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9_+-]*?)(<=|>=|!=|=|<|>|:)(.+)$`)
 
 // filterTerm matches a filter term; the value is lowercased.
-var filterTerm = regexp.MustCompile(`(?i)^(origin|eol):(\S+)$`)
+var filterTerm = regexp.MustCompile(`(?i)^(origin|eol|repo):(\S+)$`)
 
 // ParseQuery reads a search box.
 func ParseQuery(q string) model.ParsedQuery {
@@ -126,6 +131,8 @@ func filterMatches(r *Row, f model.FilterTerm) bool {
 			status = "eol"
 		}
 		return slices.Contains(r.EOLStatuses, status)
+	case FilterRepo:
+		return r.Repo == f.Value
 	}
 	return false
 }

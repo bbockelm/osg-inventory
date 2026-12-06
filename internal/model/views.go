@@ -32,6 +32,8 @@ type InventoryParams struct {
 	Type      string
 	// Origin is OriginGitOps or OriginExternal.
 	Origin string
+	// Repo is the name of a repository of a multi-repository inventory.
+	Repo string
 }
 
 // InventoryHeader is the coverage summary above the results.
@@ -47,9 +49,14 @@ type InventoryHeader struct {
 	External     int     `json:"external"`
 	RenderErrors int     `json:"renderErrors"`
 	ScanDisabled *string `json:"scanDisabled"`
-	CommitSha    string  `json:"commitSha,omitzero"`
-	SyncedAt     string  `json:"syncedAt,omitzero"`
-	RepoURL      string  `json:"repoUrl,omitzero"`
+	// CommitSha is the commit of the latest successful sync; in the multi-repository form it is
+	// a fingerprint of the repositories' commits (see Repos), not a git commit.
+	CommitSha string `json:"commitSha,omitzero"`
+	SyncedAt  string `json:"syncedAt,omitzero"`
+	// RepoURL is the repository of the single-repository form.
+	RepoURL string `json:"repoUrl,omitzero"`
+	// Repos are the repositories of the multi-repository form at the latest successful sync.
+	Repos []RepoState `json:"repos,omitzero"`
 }
 
 // ComponentTerm is a software term of a search: name, operator and version.
@@ -88,6 +95,8 @@ type Facets struct {
 	Namespaces []string `json:"namespaces"`
 	Types      []string `json:"types"`
 	Software   []string `json:"software"`
+	// Repos are the repositories of a multi-repository inventory; absent in the single form.
+	Repos []string `json:"repos,omitzero"`
 }
 
 // InventoryResult is the answer to an inventory query.
@@ -115,6 +124,9 @@ type SyncRunView struct {
 	RootsOK     int     `json:"rootsOk"`
 	RootsFailed int     `json:"rootsFailed"`
 	Error       *string `json:"error"`
+	// Repos are the repositories a multi-repository sync fetched, with their commits (empty
+	// when the fetch failed: then CommitSha is not a git commit). Absent in the single form.
+	Repos []RepoState `json:"repos,omitzero"`
 }
 
 // FailedScan is an endpoint whose scans keep failing.

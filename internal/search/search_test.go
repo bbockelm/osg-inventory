@@ -29,6 +29,7 @@ func TestParseQuery(t *testing.T) {
 		{"xrootd.example.org:1094", model.ParsedQuery{Text: []string{"xrootd.example.org:1094"}, Components: []model.ComponentTerm{}}},
 		{"hub.opensciencegrid.org/x/y:1", model.ParsedQuery{Text: []string{"hub.opensciencegrid.org/x/y:1"}, Components: []model.ComponentTerm{}}},
 		{"osdf-origin:v7.26.2", model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{{Name: "osdf-origin", Op: versions.OpPrefix, Version: "v7.26.2"}}}},
+		{"repo:Tiger-OSG-Config", model.ParsedQuery{Text: []string{}, Components: []model.ComponentTerm{}, Filters: []model.FilterTerm{{Name: "repo", Value: "tiger-osg-config"}}}},
 		// origin: and eol: are filter terms, not software.
 		{"Origin:External htcondor-ce<25 eol:YES", model.ParsedQuery{
 			Text:       []string{},
@@ -190,8 +191,10 @@ func TestTrustedAndMentions(t *testing.T) {
 func TestFilterTerms(t *testing.T) {
 	ext := func(r *Row) { r.Origin = model.OriginExternal }
 	eol := func(statuses ...string) func(*Row) { return func(r *Row) { r.EOLStatuses = statuses } }
+	repo := func(name string) func(*Row) { return func(r *Row) { r.Repo = name } }
 	rows := []Row{
-		row("gitops.example.org", [][2]*string{c("nginx", v("1.25.3"))}, eol("eol", "supported")),
+		row("gitops.example.org", [][2]*string{c("nginx", v("1.25.3"))}, eol("eol", "supported"), repo("tiger-osg-config")),
+		row("chtc.example.org", [][2]*string{c("nginx", v("1.27.0"))}, repo("tiger-chtc-config")),
 		row("ce.example.org:9619", [][2]*string{c("htcondor-ce", v("24.0.1"))}, ext, eol("approaching", "unknown")),
 		row("ce2.example.org:9619", [][2]*string{c("htcondor-ce", v("25.7.0"))}, ext),
 	}
@@ -200,7 +203,10 @@ func TestFilterTerms(t *testing.T) {
 		want []string
 	}{
 		{"origin:external", []string{"ce.example.org:9619", "ce2.example.org:9619"}},
-		{"origin:gitops", []string{"gitops.example.org"}},
+		{"origin:gitops", []string{"gitops.example.org", "chtc.example.org"}},
+		{"repo:tiger-chtc-config", []string{"chtc.example.org"}},
+		{"Repo:Tiger-OSG-Config nginx>=1", []string{"gitops.example.org"}},
+		{"repo:elsewhere", []string{}},
 		{"ORIGIN:External htcondor-ce<25", []string{"ce.example.org:9619"}},
 		{"eol:yes", []string{"gitops.example.org"}},
 		{"eol:approaching", []string{"ce.example.org:9619"}},
@@ -213,7 +219,7 @@ func TestFilterTerms(t *testing.T) {
 			t.Errorf("%q matches %q, want %q", tc.q, got, tc.want)
 		}
 	}
-	if !HasFilter(ParseQuery("x eol:yes"), FilterEOL) || HasFilter(ParseQuery("origin:gitops"), FilterEOL) {
+	if !HasFilter(ParseQuery("x eol:yes"), FilterEOL) || HasFilter(ParseQuery("origin:gitops"), FilterEOL) || !HasFilter(ParseQuery("repo:a"), FilterRepo) {
 		t.Error("HasFilter")
 	}
 }

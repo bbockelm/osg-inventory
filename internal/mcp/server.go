@@ -52,7 +52,8 @@ type Options struct {
 const queryHelp = "Space-separated terms, all must match (AND). `name<op>version` filters software, op one of " +
 	"= != < <= > >= : (`:` is a prefix: nginx:1.25 is any 1.25.x), e.g. tomcat<9.0.90, pelican>=7.10, htcondor-ce<25. " +
 	"`origin:gitops` or `origin:external` keeps endpoints of one origin; `eol:yes`, `eol:approaching` or `eol:unknown` " +
-	"keeps endpoints with an end-of-life evaluation of that status (see eol_report). " +
+	"keeps endpoints with an end-of-life evaluation of that status (see eol_report); `repo:<name>` keeps endpoints of one " +
+	"GitOps repository when the inventory has several (see facets.repos). " +
 	"Any other term matches address, host, cluster, namespace, image, summary or software name."
 
 const externalHelp = "Endpoints have an origin: gitops (defined in OSG's GitOps repository; versions found by reading " +
@@ -123,12 +124,13 @@ func NewServer(src Source, opts Options) *sdk.Server {
 				"namespace": str("Exact namespace (see facets.namespaces)."),
 				"type":      str("Endpoint type: http, tcp, loadbalancer or host (external endpoints are host)."),
 				"origin":    str("gitops or external; empty lists both."),
+				"repo":      str("Exact repository name, when the inventory has several GitOps repositories (see facets.repos)."),
 				"limit": {
 					Type: "integer", Minimum: &minLimit, Maximum: &maxLimit,
 					Description: fmt.Sprintf("Rows per group (default %d, max %d).", DefaultLimit, MaxLimit),
 				},
 			},
-			PropertyOrder: []string{"query", "cluster", "namespace", "type", "origin", "limit"},
+			PropertyOrder: []string{"query", "cluster", "namespace", "type", "origin", "repo", "limit"},
 		},
 		Annotations: readOnly(),
 	}, t.searchInventory)
@@ -215,6 +217,7 @@ type searchInput struct {
 	Namespace string `json:"namespace,omitempty"`
 	Type      string `json:"type,omitempty"`
 	Origin    string `json:"origin,omitempty"`
+	Repo      string `json:"repo,omitempty"`
 	Limit     *int   `json:"limit,omitempty"`
 }
 
@@ -231,6 +234,7 @@ type compactSoftware struct {
 type compactRow struct {
 	Key       string             `json:"key"`
 	Origin    string             `json:"origin"`
+	Repo      string             `json:"repo,omitzero"`
 	Address   string             `json:"address"`
 	Hosts     []string           `json:"hosts"`
 	Ports     []model.PortInfo   `json:"ports"`
@@ -252,7 +256,7 @@ func compact(ep *model.EndpointView, ctx export.Context) compactRow {
 		sw[i] = compactSoftware{Name: c.Name, Version: c.Version, Role: c.Role, Confidence: c.Confidence, Unverified: c.Unverified}
 	}
 	return compactRow{
-		Key: r.Key, Origin: r.Origin, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
+		Key: r.Key, Origin: r.Origin, Repo: r.Repo, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
 		Namespace: r.Namespace, Summary: r.Summary, Software: sw, Image: r.Image, Source: r.Source,
 		ScannedAt: r.ScannedAt, Notes: r.Notes,
 	}
@@ -291,12 +295,12 @@ func (t *tools) searchInventory(ctx context.Context, _ *sdk.CallToolRequest, in 
 		return nil, nil, err
 	}
 	inv, err := d.GetInventory(ctx, model.InventoryParams{
-		Q: in.Query, Cluster: in.Cluster, Namespace: in.Namespace, Type: in.Type, Origin: in.Origin,
+		Q: in.Query, Cluster: in.Cluster, Namespace: in.Namespace, Type: in.Type, Origin: in.Origin, Repo: in.Repo,
 	}, t.now())
 	if err != nil {
 		return nil, nil, err
 	}
-	ectx := export.Context{RepoURL: inv.Header.RepoURL, CommitSha: inv.Header.CommitSha}
+	ectx := export.ContextOf(inv.Header)
 	if ectx.TopologyRepoURL, ectx.TopologyCommit, err = d.TopologySource(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -330,6 +334,7 @@ type keyInput struct {
 type endpointOutput struct {
 	Key           string             `json:"key"`
 	Origin        string             `json:"origin"`
+	Repo          string             `json:"repo,omitzero"`
 	Address       string             `json:"address"`
 	Hosts         []string           `json:"hosts"`
 	Ports         []model.PortInfo   `json:"ports"`
@@ -388,6 +393,9 @@ func exportContext(ctx context.Context, d *db.DB) (export.Context, error) {
 	if last != nil {
 		c.CommitSha = last.CommitSha
 	}
+	if c.Repos, err = d.LatestRepos(ctx); err != nil {
+		return c, err
+	}
 	c.TopologyRepoURL, c.TopologyCommit, err = d.TopologySource(ctx)
 	return c, err
 }
@@ -414,7 +422,7 @@ func (t *tools) getEndpoint(ctx context.Context, _ *sdk.CallToolRequest, in keyI
 	full := model.SlimEndpoint(all[i])
 	r := export.JSONRow(&full, ectx)
 	return text(endpointOutput{
-		Key: r.Key, Origin: r.Origin, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
+		Key: r.Key, Origin: r.Origin, Repo: r.Repo, Address: r.Address, Hosts: r.Hosts, Ports: r.Ports, Type: r.Type, Cluster: r.Cluster,
 		Namespace: r.Namespace, Summary: r.Summary, Software: nonNil(full.Components), Image: r.Image,
 		Digests: r.Digests, Source: r.Source, ScannedAt: r.ScannedAt, Model: r.Model, Notes: r.Notes,
 		Paths: nonNil(full.Detail.Paths), TLS: full.Detail.TLS, SourceKind: full.SourceKind,

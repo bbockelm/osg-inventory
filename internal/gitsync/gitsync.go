@@ -41,6 +41,9 @@ type Options struct {
 	// KnownHostsPath is the known_hosts file; empty means ~/.ssh/known_hosts. Unknown hosts are
 	// added on first contact; a host whose key changed is refused.
 	KnownHostsPath string
+	// StrictHostKeys refuses hosts the known_hosts file does not list instead of recording
+	// them, and never writes the file (a pinned, possibly read-only file).
+	StrictHostKeys bool
 	// Depth limits clone and fetch to that many commits of history; 0 fetches all of it.
 	Depth int
 }
@@ -255,6 +258,12 @@ func authFor(o Options) (transport.AuthMethod, error) {
 		}
 		khPath = filepath.Join(home, ".ssh", "known_hosts")
 	}
+	if o.StrictHostKeys {
+		if keys.HostKeyCallback, err = knownhosts.New(khPath); err != nil {
+			return nil, fmt.Errorf("known_hosts: %w", err)
+		}
+		return keys, nil
+	}
 	keys.HostKeyCallback = acceptNewHostKey(khPath)
 	return keys, nil
 }
@@ -298,4 +307,52 @@ func acceptNewHostKey(path string) ssh.HostKeyCallback {
 		}
 		return nil
 	}
+}
+
+// OriginURL returns the URL of the "origin" remote of the checkout at dir, read from the
+// repository's config file (without parsing the rest of it); "" when there is none.
+func OriginURL(dir string) (string, error) {
+	gitDir, commonDir, err := gitDirs(dir)
+	if err != nil {
+		return "", fmt.Errorf("open repository %s: %w", dir, err)
+	}
+	if commonDir != "" {
+		gitDir = commonDir
+	}
+	b, err := os.ReadFile(filepath.Join(gitDir, "config")) // #nosec G304 -- inside the operator's checkout
+	if err != nil {
+		return "", fmt.Errorf("read config of %s: %w", dir, err)
+	}
+	inOrigin := false
+	for line := range strings.SplitSeq(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inOrigin = strings.EqualFold(strings.Join(strings.Fields(line), " "), `[remote "origin"]`)
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); inOrigin && ok && strings.EqualFold(strings.TrimSpace(k), "url") {
+			return strings.TrimSpace(v), nil
+		}
+	}
+	return "", nil
+}
+
+// RemoteDefaultBranch returns the branch refs/remotes/origin/HEAD points at in the checkout at
+// dir (what `git clone` recorded as the remote's default branch); "" when it is not recorded.
+func RemoteDefaultBranch(dir string) (string, error) {
+	gitDir, commonDir, err := gitDirs(dir)
+	if err != nil {
+		return "", fmt.Errorf("open repository %s: %w", dir, err)
+	}
+	if commonDir != "" {
+		gitDir = commonDir
+	}
+	b, err := os.ReadFile(filepath.Join(gitDir, "refs", "remotes", "origin", "HEAD")) // #nosec G304 -- inside the operator's checkout
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read origin/HEAD of %s: %w", dir, err)
+	}
+	return strings.TrimPrefix(strings.TrimSpace(string(b)), "ref: refs/remotes/origin/"), nil
 }

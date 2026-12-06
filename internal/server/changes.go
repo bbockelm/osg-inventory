@@ -30,6 +30,7 @@ func changeQuery(q url.Values, now time.Time) (db.ChangeQuery, string) {
 		return cq, "until: " + err.Error()
 	}
 	cq.EndpointKey = param(q, "endpoint")
+	cq.Repo = param(q, "repo")
 	for _, v := range q["kind"] {
 		for k := range strings.SplitSeq(v, ",") {
 			if k = strings.TrimSpace(k); k != "" {
@@ -48,8 +49,8 @@ func changeQuery(q url.Values, now time.Time) (db.ChangeQuery, string) {
 	return cq, ""
 }
 
-// changes answers GET /api/changes?since=&until=&endpoint=&kind=&limit= with the endpoint change
-// history, newest first. since and until take an RFC 3339 time, a date or a duration back from
+// changes answers GET /api/changes?since=&until=&endpoint=&repo=&kind=&limit= with the endpoint
+// change history, newest first. since and until take an RFC 3339 time, a date or a duration back from
 // now (7d); kind may be repeated or comma-separated.
 func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 	cq, msg := changeQuery(r.URL.Query(), s.now())

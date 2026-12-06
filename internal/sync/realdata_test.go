@@ -16,7 +16,8 @@ import (
 //	SYNC_REALDATA_DB=<db file> SYNC_REALDATA_REPO=<checkout> SYNC_REALDATA_CONFIG=<inventory.yaml> \
 //	SYNC_REALDATA_WORKDIR=<dir> go test ./internal/sync/ -run TestRealData -v
 //
-// The checkout is only read (REPO_PATH mode).
+// The checkout is only read (REPO_PATH mode). For a multi-repository config, give the checkouts
+// as SYNC_REALDATA_REPO_PATHS=name=path,name=path (REPO_PATHS mode); includes are fetched.
 func TestRealData(t *testing.T) {
 	dbPath := os.Getenv("SYNC_REALDATA_DB")
 	if dbPath == "" {
@@ -29,6 +30,7 @@ func TestRealData(t *testing.T) {
 	env := config.WorkerEnv{
 		InventoryConfig: os.Getenv("SYNC_REALDATA_CONFIG"),
 		RepoPath:        os.Getenv("SYNC_REALDATA_REPO"),
+		RepoPaths:       os.Getenv("SYNC_REALDATA_REPO_PATHS"),
 		WorkDir:         workDir,
 	}
 	ctx := context.Background()

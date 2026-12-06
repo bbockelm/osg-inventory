@@ -645,6 +645,16 @@ tr.row.open td {
   color: var(--ink-muted);
 }
 
+.where .repo {
+  display: block;
+  color: var(--ink-muted);
+  font-size: 0.85em;
+}
+
+.repo-commit.warn {
+  text-decoration: underline dotted;
+}
+
 .image {
   display: block;
   font-family: var(--font-mono), ui-monospace, monospace;

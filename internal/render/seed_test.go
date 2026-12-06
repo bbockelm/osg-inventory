@@ -130,3 +130,103 @@ func TestRenderSeedConfigRoundTrips(t *testing.T) {
 		t.Errorf("config = %+v", cfg)
 	}
 }
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for rel, text := range files {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSeedReposConfig(t *testing.T) {
+	flux, top := t.TempDir(), t.TempDir()
+	writeTree(t, flux, map[string]string{
+		"clusters/fiu/kustomization.yaml":  "resources: []\n",
+		"clusters/mars/kustomization.yaml": "resources: []\n",
+		"clusters/none/README":             "x",
+		"manifests/bootstrap/gotk-sync.yaml": `apiVersion: source.toolkit.fluxcd.io/v1beta1
+kind: GitRepository
+metadata: {name: flux-system, namespace: flux-system}
+spec:
+  url: ssh://git@github.com/CHTC/flux-repo.git
+  include:
+    - {repository: {name: upstream}, fromPath: cvmfs-daemonset, toPath: manifests/base/cvmfs-daemonset}
+    - {repository: {name: upstream}}
+    - {repository: {name: missing}, toPath: x}
+---
+apiVersion: source.toolkit.fluxcd.io/v1beta2
+kind: GitRepository
+metadata: {name: upstream, namespace: flux-system}
+spec:
+  ref: {branch: main}
+  url: ssh://git@github.com/opensciencegrid/osg-k8s-cvmfs.git
+`,
+	})
+	writeTree(t, top, map[string]string{
+		"manifests/base/web/kustomization.yaml":   "resources: []\n",
+		"manifests/production/kustomization.yaml": "namespace: chtc\nresources: []\n",
+		"manifests/apps/one/kustomization.yaml":   "resources: []\n",
+		"manifests/apps/two/kustomization.yaml":   "",
+		"manifests/apps/three/README":             "x",
+		"manifests/production/hop.yaml":           "spec: {kubeConfig: {secretRef: {name: edge-kubeconfig}}}\n",
+	})
+	text, err := SeedReposConfig([]SeedRepo{
+		{Name: "flux", Path: flux, URL: "ssh://git@github.com/CHTC/flux-repo.git", Branch: "main", SSHKeyPath: "/k/flux/identity"},
+		{Name: "top", Path: top, URL: "ssh://git@github.com/CHTC/top.git"},
+		{Name: "fixture", Path: fixtureRepo, URL: "ssh://git@github.com/example/fixture-repo.git"},
+	}, []string{"tiger", "path-fiu", "edge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(text))
+	if err != nil {
+		t.Fatalf("seeded config does not parse: %v\n%s", err, text)
+	}
+	if !strings.HasPrefix(text, "# OSG Inventory repositories") || len(cfg.Repos) != 3 {
+		t.Fatalf("seeded:\n%s", text)
+	}
+	flx := cfg.Repos[0]
+	if flx.Name != "flux" || flx.Branch != "main" || flx.SSHKeyPath != "/k/flux/identity" || !slices.Equal(flx.Entrypoints, []model.EntryPoint{
+		{Cluster: "path-fiu", Namespace: "flux-system", Path: "clusters/fiu", Enabled: true},
+		{Cluster: "mars", Namespace: "flux-system", Path: "clusters/mars", Enabled: true},
+	}) {
+		t.Errorf("flux = %+v", flx)
+	}
+	wantIncludes := []model.RepoInclude{
+		{URL: "https://github.com/opensciencegrid/osg-k8s-cvmfs.git", Branch: "main", FromPath: "cvmfs-daemonset", ToPath: "manifests/base/cvmfs-daemonset"},
+		{URL: "https://github.com/opensciencegrid/osg-k8s-cvmfs.git", Branch: "main", ToPath: "upstream"},
+	}
+	if !slices.Equal(flx.Includes, wantIncludes) {
+		t.Errorf("includes = %+v", flx.Includes)
+	}
+	tp := cfg.Repos[1]
+	if tp.Branch != "master" || tp.SSHKeyPath != "" || tp.Includes != nil || !slices.Equal(tp.Entrypoints, []model.EntryPoint{
+		{Cluster: "tiger", Namespace: "one", Path: "manifests/apps/one", Enabled: true},
+		{Cluster: "tiger", Namespace: "two", Path: "manifests/apps/two", Note: "empty kustomization"},
+		{Cluster: "tiger", Namespace: "chtc", Path: "manifests/production", Enabled: true},
+	}) || !maps.Equal(tp.Kubeconfigs, map[string]string{"edge-kubeconfig": "edge"}) {
+		t.Errorf("top = %+v", tp)
+	}
+	if fx := cfg.Repos[2]; len(fx.Entrypoints) != 4 || fx.Entrypoints[0].Path != "manifests/tiger/empty" {
+		t.Errorf("fixture = %+v", fx.Entrypoints)
+	}
+}
+
+func TestHTTPSURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"ssh://git@github.com/o/r.git": "https://github.com/o/r.git",
+		"git@github.com:o/r":           "https://github.com/o/r.git",
+		"https://github.com/o/r":       "https://github.com/o/r",
+		"ssh://git@example.org/o/r":    "ssh://git@example.org/o/r",
+	} {
+		if got := HTTPSURL(in); got != want {
+			t.Errorf("HTTPSURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

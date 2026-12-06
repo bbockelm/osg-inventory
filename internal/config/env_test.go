@@ -56,7 +56,9 @@ func TestLoadWorkerEnvOverrides(t *testing.T) {
 		"NRP_MODEL":        "qwen3",
 		"NRP_API_KEY":      "k",
 		"REPO_PATH":        "/repo",
+		"REPO_PATHS":       " a=/a, b-2=/b ",
 		"GIT_SSH_KEY_PATH": "/key",
+		"GIT_KNOWN_HOSTS":  "/etc/ssh/known_hosts",
 		"REGISTRY_AUTH":    "/auth/config.json",
 		"DB_PATH":          "/data/x.db",
 		"WORK_DIR":         "/w",
@@ -76,7 +78,9 @@ func TestLoadWorkerEnvOverrides(t *testing.T) {
 		NRPAPIKey:       "k",
 		NRPAPIBase:      "http://llm/v1",
 		RepoPath:        "/repo",
+		RepoPaths:       "a=/a, b-2=/b",
 		GitSSHKeyPath:   "/key",
+		KnownHostsPath:  "/etc/ssh/known_hosts",
 		RegistryAuth:    "/auth/config.json",
 		DBPath:          "/data/x.db",
 		WorkDir:         "/w",
@@ -97,12 +101,21 @@ func TestLoadWorkerEnvErrors(t *testing.T) {
 		{map[string]string{}, `INVENTORY_CONFIG`},
 		{map[string]string{"INVENTORY_CONFIG": "/c.yaml", "SYNC_INTERVAL": "soon"}, `invalid duration "soon"`},
 		{map[string]string{"INVENTORY_CONFIG": "/c.yaml", "EVENT_RETENTION": "forever"}, `invalid duration "forever"`},
+		{map[string]string{"INVENTORY_CONFIG": "/c.yaml", "REPO_PATHS": "a=/a,b"}, `REPO_PATHS must be name=path pairs`},
+		{map[string]string{"INVENTORY_CONFIG": "/c.yaml", "REPO_PATHS": "A=/a"}, `REPO_PATHS must be name=path pairs`},
 	}
 	for _, c := range cases {
 		_, err := LoadWorkerEnv(MapEnv(c.env))
 		if err == nil || !regexp.MustCompile(c.want).MatchString(err.Error()) || !IsConfigError(err) {
 			t.Errorf("LoadWorkerEnv(%v) error = %v, want config error matching %s", c.env, err, c.want)
 		}
+	}
+}
+
+func TestRepoPathFor(t *testing.T) {
+	e := load(t, map[string]string{"INVENTORY_CONFIG": "/c.yaml", "REPO_PATHS": "a=/x/a,b=/x/b=c"})
+	if e.RepoPathFor("a") != "/x/a" || e.RepoPathFor("b") != "/x/b=c" || e.RepoPathFor("c") != "" {
+		t.Errorf("RepoPathFor: a=%q b=%q c=%q", e.RepoPathFor("a"), e.RepoPathFor("b"), e.RepoPathFor("c"))
 	}
 }
 

@@ -3,6 +3,7 @@
 //
 //	go run ./internal/dbtest/cmd/fixturedb -out data/e2e.db          every page has data
 //	go run ./internal/dbtest/cmd/fixturedb -out data/bare.db -bare   one GitOps sync, nothing else
+//	go run ./internal/dbtest/cmd/fixturedb -out data/repos.db -repos two syncs of three repositories
 //
 // The full database starts from the dbtest fixtures (two syncs' worth of GitOps endpoints,
 // Topology, observations and the external endpoints reconciled from them, an endoflife.date
@@ -49,17 +50,18 @@ const (
 func main() {
 	out := flag.String("out", "", "database file to write (replaced if it exists)")
 	bare := flag.Bool("bare", false, "only a GitOps sync: no Topology, observations, end of life or live checks")
+	repos := flag.Bool("repos", false, "only a multi-repository inventory's syncs")
 	flag.Parse()
-	if *out == "" || flag.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: fixturedb -out FILE [-bare]")
+	if *out == "" || flag.NArg() > 0 || (*bare && *repos) {
+		fmt.Fprintln(os.Stderr, "usage: fixturedb -out FILE [-bare | -repos]")
 		os.Exit(2)
 	}
-	if err := write(context.Background(), *out, *bare); err != nil {
+	if err := write(context.Background(), *out, *bare, *repos); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func write(ctx context.Context, out string, bare bool) error {
+func write(ctx context.Context, out string, bare, repos bool) error {
 	for _, f := range []string{out, out + "-wal", out + "-shm"} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -70,6 +72,13 @@ func write(ctx context.Context, out string, bare bool) error {
 		return err
 	}
 	t := fatalTB{}
+	if repos {
+		err = writeRepos(ctx, d)
+		if cerr := d.Close(); err == nil {
+			err = cerr
+		}
+		return err
+	}
 	dbtest.Build(t, d)
 	if !bare {
 		dbtest.External(t, d)

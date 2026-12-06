@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"net"
 	"os"
 	"os/exec"
@@ -11,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // runGit runs the git command line to build test repositories, never signing commits and ignoring
@@ -165,5 +168,66 @@ func TestAuthFor(t *testing.T) {
 	}
 	if _, err := authFor(Options{URL: "ssh://git@github.com/x/y.git", SSHKeyPath: "/nonexistent"}); err == nil {
 		t.Error("missing key accepted")
+	}
+}
+
+func TestStrictHostKeys(t *testing.T) {
+	dir := t.TempDir()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBlock, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "id")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(pemBlock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostKey := signer.PublicKey()
+	kh := filepath.Join(dir, "known_hosts")
+	if err := os.WriteFile(kh, []byte(knownhosts.Line([]string{"github.com"}, hostKey)+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := authFor(Options{URL: "ssh://git@github.com/x/y.git", SSHKeyPath: keyPath, KnownHostsPath: kh, StrictHostKeys: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := auth.(*gitssh.PublicKeys).HostKeyCallback
+	addr := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 22}
+	if err := cb("github.com:22", addr, hostKey); err != nil {
+		t.Errorf("pinned key refused: %v", err)
+	}
+	if err := cb("example.org:22", addr, hostKey); err == nil {
+		t.Error("unknown host accepted")
+	}
+	b, _ := os.ReadFile(kh) // #nosec G304 -- test temp file
+	if strings.Count(string(b), "\n") != 1 {
+		t.Errorf("known_hosts was written:\n%s", b)
+	}
+}
+
+func TestOriginURLAndDefaultBranch(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "trunk")
+	if u, err := OriginURL(dir); err != nil || u != "" {
+		t.Errorf("OriginURL without origin = %q, %v", u, err)
+	}
+	runGit(t, dir, "remote", "add", "upstream", "https://example.org/u.git")
+	runGit(t, dir, "remote", "add", "origin", "git@github.com:example/r.git")
+	if u, err := OriginURL(dir); err != nil || u != "git@github.com:example/r.git" {
+		t.Errorf("OriginURL = %q, %v", u, err)
+	}
+	if b, err := RemoteDefaultBranch(dir); err != nil || b != "" {
+		t.Errorf("RemoteDefaultBranch without origin/HEAD = %q, %v", b, err)
+	}
+	runGit(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	if b, err := RemoteDefaultBranch(dir); err != nil || b != "main" {
+		t.Errorf("RemoteDefaultBranch = %q, %v", b, err)
 	}
 }

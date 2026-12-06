@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -91,39 +92,39 @@ func Parse(text []byte) (model.InventoryConfig, error) {
 		return cfg, errorf("config must be a mapping")
 	}
 
-	repoRaw, ok := asMap(top["repo"])
-	if !ok {
-		return cfg, errorf("repo.url is required")
-	}
-	url, err := requireString(repoRaw, "url", "repo")
-	if err != nil {
-		return cfg, err
-	}
-	branch, ok, err := optionalString(repoRaw, "branch", "repo")
-	if err != nil {
-		return cfg, err
-	}
-	if !ok {
-		branch = "master"
-	}
-	cfg.Repo = model.RepoConfig{URL: url, Branch: branch}
-
-	if cfg.Entrypoints, err = parseEntrypoints(top["entrypoints"]); err != nil {
-		return cfg, err
-	}
-
-	cfg.Kubeconfigs = map[string]string{}
-	if kc := top["kubeconfigs"]; kc != nil {
-		m, ok := asMap(kc)
-		if !ok {
-			return cfg, errorf("kubeconfigs must be a mapping")
-		}
-		for _, k := range sortedKeys(m) {
-			s, ok := m[k].(string)
-			if !ok {
-				return cfg, errorf("kubeconfigs.%s must be a string", k)
+	var err error
+	if repos, present := top["repos"]; present {
+		for _, k := range []string{"repo", "entrypoints", "kubeconfigs"} {
+			if _, ok := top[k]; ok {
+				return cfg, errorf("repos cannot be combined with %s: list each repository's entry points and kubeconfigs under it", k)
 			}
-			cfg.Kubeconfigs[k] = s
+		}
+		if cfg.Repos, err = parseRepos(repos); err != nil {
+			return cfg, err
+		}
+	} else {
+		repoRaw, ok := asMap(top["repo"])
+		if !ok {
+			return cfg, errorf("repo.url is required")
+		}
+		url, err := requireString(repoRaw, "url", "repo")
+		if err != nil {
+			return cfg, err
+		}
+		branch, ok, err := optionalString(repoRaw, "branch", "repo")
+		if err != nil {
+			return cfg, err
+		}
+		if !ok {
+			branch = "master"
+		}
+		cfg.Repo = model.RepoConfig{URL: url, Branch: branch}
+
+		if cfg.Entrypoints, err = parseEntrypoints(top["entrypoints"], "entrypoints"); err != nil {
+			return cfg, err
+		}
+		if cfg.Kubeconfigs, err = parseKubeconfigs(top["kubeconfigs"], "kubeconfigs"); err != nil {
+			return cfg, err
 		}
 	}
 
@@ -133,17 +134,151 @@ func Parse(text []byte) (model.InventoryConfig, error) {
 	return cfg, nil
 }
 
-func parseEntrypoints(v any) ([]model.EntryPoint, error) {
+// repoNameRe is what a repository name may be: it appears in endpoint keys, URLs and file names.
+var repoNameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+func parseRepos(v any) ([]model.RepoSpec, error) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, errorf("repos must be a list")
+	}
+	if len(list) == 0 {
+		return nil, errorf("repos must list at least one repository")
+	}
+	out := make([]model.RepoSpec, 0, len(list))
+	seen := map[string]bool{}
+	for i, e := range list {
+		where := fmt.Sprintf("repos[%d]", i)
+		m, ok := asMap(e)
+		if !ok {
+			return nil, errorf("%s must be a mapping", where)
+		}
+		var r model.RepoSpec
+		var err error
+		if r.Name, err = requireString(m, "name", where); err != nil {
+			return nil, err
+		}
+		if !repoNameRe.MatchString(r.Name) {
+			return nil, errorf("%s.name must be lowercase letters, digits and dashes", where)
+		}
+		if seen[r.Name] {
+			return nil, errorf("%s.name %s is used twice", where, r.Name)
+		}
+		seen[r.Name] = true
+		if r.URL, err = requireString(m, "url", where); err != nil {
+			return nil, err
+		}
+		branch, ok, err := optionalString(m, "branch", where)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			branch = "master"
+		}
+		r.Branch = branch
+		if r.SSHKeyPath, _, err = optionalString(m, "sshKeyPath", where); err != nil {
+			return nil, err
+		}
+		if r.Entrypoints, err = parseEntrypoints(m["entrypoints"], where+".entrypoints"); err != nil {
+			return nil, err
+		}
+		if r.Kubeconfigs, err = parseKubeconfigs(m["kubeconfigs"], where+".kubeconfigs"); err != nil {
+			return nil, err
+		}
+		if r.Includes, err = parseIncludes(m["includes"], where+".includes"); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func parseIncludes(v any, field string) ([]model.RepoInclude, error) {
+	if v == nil {
+		return nil, nil
+	}
+	list, ok := v.([]any)
+	if !ok {
+		return nil, errorf("%s must be a list", field)
+	}
+	out := make([]model.RepoInclude, 0, len(list))
+	for i, e := range list {
+		where := fmt.Sprintf("%s[%d]", field, i)
+		m, ok := asMap(e)
+		if !ok {
+			return nil, errorf("%s must be a mapping", where)
+		}
+		var in model.RepoInclude
+		var err error
+		if in.URL, err = requireString(m, "url", where); err != nil {
+			return nil, err
+		}
+		branch, ok, err := optionalString(m, "branch", where)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			branch = "master"
+		}
+		in.Branch = branch
+		if in.FromPath, _, err = optionalString(m, "fromPath", where); err != nil {
+			return nil, err
+		}
+		if in.ToPath, err = requireString(m, "toPath", where); err != nil {
+			return nil, err
+		}
+		for _, p := range []struct{ name, value string }{{"fromPath", in.FromPath}, {"toPath", in.ToPath}} {
+			if !insideRelative(p.value) {
+				return nil, errorf("%s.%s must be a relative path inside the repository", where, p.name)
+			}
+		}
+		if path.Clean("/"+in.ToPath) == "/" {
+			return nil, errorf("%s.toPath must not be the repository root", where)
+		}
+		out = append(out, in)
+	}
+	return out, nil
+}
+
+// insideRelative reports whether p is a relative path that stays inside its root.
+func insideRelative(p string) bool {
+	if strings.HasPrefix(p, "/") {
+		return false
+	}
+	c := path.Clean(p)
+	return c != ".." && !strings.HasPrefix(c, "../")
+}
+
+func parseKubeconfigs(v any, field string) (map[string]string, error) {
+	out := map[string]string{}
+	if v == nil {
+		return out, nil
+	}
+	m, ok := asMap(v)
+	if !ok {
+		return nil, errorf("%s must be a mapping", field)
+	}
+	for _, k := range sortedKeys(m) {
+		s, ok := m[k].(string)
+		if !ok {
+			return nil, errorf("%s.%s must be a string", field, k)
+		}
+		out[k] = s
+	}
+	return out, nil
+}
+
+func parseEntrypoints(v any, field string) ([]model.EntryPoint, error) {
 	if v == nil {
 		return []model.EntryPoint{}, nil
 	}
 	list, ok := v.([]any)
 	if !ok {
-		return nil, errorf("entrypoints must be a list")
+		return nil, errorf("%s must be a list", field)
 	}
 	out := make([]model.EntryPoint, 0, len(list))
 	for i, e := range list {
-		where := fmt.Sprintf("entrypoints[%d]", i)
+		where := fmt.Sprintf("%s[%d]", field, i)
 		m, ok := asMap(e)
 		if !ok {
 			return nil, errorf("%s must be a mapping", where)

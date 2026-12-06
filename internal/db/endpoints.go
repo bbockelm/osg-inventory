@@ -16,7 +16,7 @@ import (
 // endpointColumns is the column list scanEndpoint reads, in order.
 const endpointColumns = `id, key, origin, cluster, namespace, source_kind, source_name, source_path, type, address,
   address_source, detail_json, backend_json, primary_image, notes_json, context_hash, root_chain_json,
-  current_scan_id, first_seen, last_seen, removed_at, next_scan_at, needs_rescan, last_scanned_at, scan_failures`
+  current_scan_id, first_seen, last_seen, removed_at, next_scan_at, needs_rescan, last_scanned_at, scan_failures, repo`
 
 // prefixed returns endpointColumns qualified with a table alias.
 func prefixed(alias string) string {
@@ -46,18 +46,20 @@ func scanEndpoint(s scanner, extra ...any) (model.EndpointRow, error) {
 		detail, backend, notes, rootChain  sql.NullString
 		currentScan                        sql.NullInt64
 		removedAt, nextScanAt, lastScanned sql.NullString
+		repo                               sql.NullString
 		needsRescan                        int64
 	)
 	dest := append([]any{
 		&r.ID, &r.Key, &r.Origin, &r.Cluster, &r.Namespace, &r.SourceKind, &r.SourceName, &r.SourcePath, &r.Type, &r.Address,
 		&addressSource, &detail, &backend, &primaryImage, &notes, &r.ContextHash, &rootChain,
-		&currentScan, &r.FirstSeen, &r.LastSeen, &removedAt, &nextScanAt, &needsRescan, &lastScanned, &r.ScanFailures,
+		&currentScan, &r.FirstSeen, &r.LastSeen, &removedAt, &nextScanAt, &needsRescan, &lastScanned, &r.ScanFailures, &repo,
 	}, extra...)
 	if err := s.Scan(dest...); err != nil {
 		return r, err
 	}
 	r.AddressSource = addressSource.String
 	r.PrimaryImage = primaryImage.String
+	r.Repo = repo.String
 	if err := json.Unmarshal([]byte(detail.String), &r.Detail); err != nil {
 		return r, fmt.Errorf("endpoint %d detail_json: %w", r.ID, err)
 	}
@@ -184,15 +186,15 @@ func marshalString(v any) (string, error) {
 
 const insertEndpointSQL = `INSERT INTO endpoints
     (key, origin, cluster, namespace, source_kind, source_name, source_path, type, address, address_source,
-     detail_json, backend_json, primary_image, notes_json, context_hash, root_chain_json, first_seen, last_seen)
+     detail_json, backend_json, primary_image, notes_json, context_hash, root_chain_json, repo, first_seen, last_seen)
     VALUES (@key, @origin, @cluster, @namespace, @sourceKind, @sourceName, @sourcePath, @type, @address, @addressSource,
-     @detail, @backend, @primaryImage, @notes, @contextHash, @rootChain, @now, @now)`
+     @detail, @backend, @primaryImage, @notes, @contextHash, @rootChain, @repo, @now, @now)`
 
 const updateEndpointSQL = `UPDATE endpoints SET
     cluster=@cluster, namespace=@namespace, source_kind=@sourceKind, source_name=@sourceName,
     source_path=@sourcePath, type=@type, address=@address, address_source=@addressSource,
     detail_json=@detail, backend_json=@backend, primary_image=@primaryImage, notes_json=@notes,
-    context_hash=@contextHash, root_chain_json=@rootChain, last_seen=@now, removed_at=NULL,
+    context_hash=@contextHash, root_chain_json=@rootChain, repo=@repo, last_seen=@now, removed_at=NULL,
     needs_rescan = CASE WHEN @changed THEN 1 ELSE needs_rescan END,
     next_scan_at = CASE WHEN @changed THEN @now ELSE next_scan_at END
     WHERE id=@id`
@@ -250,6 +252,7 @@ func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
 		sql.Named("notes", notes),
 		sql.Named("contextHash", r.ContextHash),
 		sql.Named("rootChain", rootChain),
+		sql.Named("repo", nullIfEmpty(r.Repo)),
 		sql.Named("now", now),
 	}, nil
 }
@@ -259,6 +262,10 @@ func endpointParams(r model.EndpointRecord, now string) ([]any, error) {
 type SyncCause struct {
 	RunID  int64
 	Commit string
+	// RepoCommits is set by a multi-repository sync: the commit of each repository it rendered.
+	// An event about an endpoint carries its repository's commit (none when the repository was
+	// not rendered) instead of Commit.
+	RepoCommits map[string]string
 	// Origin is the origin of the endpoints the writer owns: it writes them, and its MarkRemoved
 	// and NoteStale only touch them. Empty means model.OriginGitOps.
 	Origin string
@@ -278,7 +285,8 @@ func (c SyncCause) origin() string {
 	return c.Origin
 }
 
-func (c SyncCause) event(e Event) Event {
+// event attributes e, about an endpoint of repository repo, to the cause.
+func (c SyncCause) event(e Event, repo string) Event {
 	e.Source = c.Source
 	if e.Source == "" {
 		e.Source = model.EventSourceSync
@@ -288,6 +296,10 @@ func (c SyncCause) event(e Event) Event {
 		e.SyncRunID = &id
 	}
 	e.Commit = c.Commit
+	if c.RepoCommits != nil {
+		e.Commit = c.RepoCommits[repo]
+	}
+	e.Repo = repo
 	return e
 }
 
@@ -335,7 +347,7 @@ func (d *DB) UpsertEndpointsFor(ctx context.Context, cause SyncCause, recs []mod
 				err = AppendEvent(ctx, q, cause.event(Event{
 					At: now, Kind: model.EventAdded, EndpointKey: r.Key, EndpointID: &id,
 					Summary: "added: " + r.Address, Changes: addedChanges(r),
-				}))
+				}, r.Repo))
 				if err != nil {
 					return err
 				}
@@ -382,12 +394,13 @@ func recordUpdate(ctx context.Context, q querier, cause SyncCause, old model.End
 	id := old.ID
 	return AppendEvent(ctx, q, cause.event(Event{
 		At: now, Kind: kind, EndpointKey: r.Key, EndpointID: &id, Summary: changeSummary(prefix, changes), Changes: changes,
-	}))
+	}, r.Repo))
 }
 
 type listedEndpoint struct {
 	id         int64
 	key        string
+	repo       string
 	address    string
 	sourcePath string
 	rootChain  []string
@@ -397,7 +410,7 @@ type listedEndpoint struct {
 // listedEndpoints are the listed endpoints of one origin.
 func listedEndpoints(ctx context.Context, q querier, origin string) ([]listedEndpoint, error) {
 	rows, err := q.QueryContext(ctx,
-		"SELECT id, key, address, source_path, root_chain_json, notes_json FROM endpoints WHERE removed_at IS NULL AND origin = ?", origin)
+		"SELECT id, key, coalesce(repo, ''), address, source_path, root_chain_json, notes_json FROM endpoints WHERE removed_at IS NULL AND origin = ?", origin)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +419,7 @@ func listedEndpoints(ctx context.Context, q querier, origin string) ([]listedEnd
 	for rows.Next() {
 		var e listedEndpoint
 		var chain sql.NullString
-		if err := rows.Scan(&e.id, &e.key, &e.address, &e.sourcePath, &chain, &e.notes); err != nil {
+		if err := rows.Scan(&e.id, &e.key, &e.repo, &e.address, &e.sourcePath, &chain, &e.notes); err != nil {
 			return nil, err
 		}
 		if chain.String != "" {
@@ -432,6 +445,27 @@ func set(xs []string) map[string]bool {
 	return m
 }
 
+// Kept are the listed endpoints a sync keeps although it did not see them: their absence proves
+// nothing.
+type Kept struct {
+	// Repos are repositories that could not be fetched or rendered: all their endpoints are kept.
+	Repos []string
+	// Roots are the root paths that failed to render, per repository ("" in the
+	// single-repository form): endpoints reached through one of them are kept.
+	Roots map[string][]string
+}
+
+func (k Kept) matcher() func(listedEndpoint) bool {
+	repos := set(k.Repos)
+	roots := make(map[string]map[string]bool, len(k.Roots))
+	for repo, paths := range k.Roots {
+		roots[repo] = set(paths)
+	}
+	return func(e listedEndpoint) bool {
+		return repos[e.repo] || (roots[e.repo] != nil && e.reachedThrough(roots[e.repo]))
+	}
+}
+
 // MarkRemoved is MarkRemovedFor without a recorded cause.
 func (d *DB) MarkRemoved(ctx context.Context, seenKeys, failedRootPaths []string, now time.Time) (int, error) {
 	return d.MarkRemovedFor(ctx, SyncCause{}, seenKeys, failedRootPaths, now)
@@ -439,9 +473,17 @@ func (d *DB) MarkRemoved(ctx context.Context, seenKeys, failedRootPaths []string
 
 // MarkRemovedFor marks listed endpoints of the cause's origin that a sync did not see as
 // removed, except those reached through a root that failed to render (their absence proves
-// nothing), with a removed event each attributed to cause. It returns how many it marked.
+// nothing), with a removed event each attributed to cause. It returns how many it marked. The
+// root paths are those of the single-repository form; see MarkRemovedKept.
 func (d *DB) MarkRemovedFor(ctx context.Context, cause SyncCause, seenKeys, failedRootPaths []string, now time.Time) (int, error) {
-	seen, failed := set(seenKeys), set(failedRootPaths)
+	return d.MarkRemovedKept(ctx, cause, seenKeys, Kept{Roots: map[string][]string{"": failedRootPaths}}, now)
+}
+
+// MarkRemovedKept marks listed endpoints of the cause's origin that a sync did not see as
+// removed, except the kept ones, with a removed event each attributed to cause. It returns how
+// many it marked.
+func (d *DB) MarkRemovedKept(ctx context.Context, cause SyncCause, seenKeys []string, kept Kept, now time.Time) (int, error) {
+	seen, keep := set(seenKeys), kept.matcher()
 	ts := model.FormatTime(now)
 	n := 0
 	err := d.tx(ctx, func(q querier) error {
@@ -450,7 +492,7 @@ func (d *DB) MarkRemovedFor(ctx context.Context, cause SyncCause, seenKeys, fail
 			return err
 		}
 		for _, e := range eps {
-			if seen[e.key] || e.reachedThrough(failed) {
+			if seen[e.key] || keep(e) {
 				continue
 			}
 			if _, err := q.ExecContext(ctx, "UPDATE endpoints SET removed_at=? WHERE id=?", ts, e.id); err != nil {
@@ -459,7 +501,7 @@ func (d *DB) MarkRemovedFor(ctx context.Context, cause SyncCause, seenKeys, fail
 			id := e.id
 			err := AppendEvent(ctx, q, cause.event(Event{
 				At: now, Kind: model.EventRemoved, EndpointKey: e.key, EndpointID: &id, Summary: "removed: " + e.address,
-			}))
+			}, e.repo))
 			if err != nil {
 				return err
 			}
@@ -482,14 +524,19 @@ func (d *DB) NoteStale(ctx context.Context, seenKeys, rootPaths []string, note s
 }
 
 // NoteStaleFor appends note to listed endpoints of the cause's origin reached through rootPaths
-// that the sync did not see, replacing earlier notes that start with StaleNotePrefix. An endpoint whose notes this
-// changes gets a changed event at now, attributed to cause. It returns how many endpoints it
-// noted.
+// (of the single-repository form) that the sync did not see, replacing earlier notes that start
+// with StaleNotePrefix. An endpoint whose notes this changes gets a changed event at now,
+// attributed to cause. It returns how many endpoints it noted.
 func (d *DB) NoteStaleFor(ctx context.Context, cause SyncCause, seenKeys, rootPaths []string, note string, now time.Time) (int, error) {
 	if len(rootPaths) == 0 {
 		return 0, nil
 	}
-	seen, paths := set(seenKeys), set(rootPaths)
+	return d.NoteStaleKept(ctx, cause, seenKeys, Kept{Roots: map[string][]string{"": rootPaths}}, note, now)
+}
+
+// NoteStaleKept is NoteStaleFor for the kept endpoints of a sync (see Kept).
+func (d *DB) NoteStaleKept(ctx context.Context, cause SyncCause, seenKeys []string, kept Kept, note string, now time.Time) (int, error) {
+	seen, match := set(seenKeys), kept.matcher()
 	n := 0
 	err := d.tx(ctx, func(q querier) error {
 		eps, err := listedEndpoints(ctx, q, cause.origin())
@@ -497,34 +544,34 @@ func (d *DB) NoteStaleFor(ctx context.Context, cause SyncCause, seenKeys, rootPa
 			return err
 		}
 		for _, e := range eps {
-			if seen[e.key] || !e.reachedThrough(paths) {
+			if seen[e.key] || !match(e) {
 				continue
 			}
 			var notes []string
 			if err := json.Unmarshal([]byte(e.notes), &notes); err != nil {
 				return fmt.Errorf("endpoint %d notes_json: %w", e.id, err)
 			}
-			kept := []string{}
+			updated := []string{}
 			for _, x := range notes {
 				if !strings.HasPrefix(x, StaleNotePrefix) {
-					kept = append(kept, x)
+					updated = append(updated, x)
 				}
 			}
-			kept = append(kept, note)
-			js, err := marshalString(kept)
+			updated = append(updated, note)
+			js, err := marshalString(updated)
 			if err != nil {
 				return err
 			}
 			if _, err := q.ExecContext(ctx, "UPDATE endpoints SET notes_json=? WHERE id=?", js, e.id); err != nil {
 				return err
 			}
-			if !slices.Equal(notes, kept) {
+			if !slices.Equal(notes, updated) {
 				id := e.id
-				changes := []model.FieldChange{change("notes", nonNil(notes), kept)}
+				changes := []model.FieldChange{change("notes", nonNil(notes), updated)}
 				err := AppendEvent(ctx, q, cause.event(Event{
 					At: now, Kind: model.EventChanged, EndpointKey: e.key, EndpointID: &id,
 					Summary: changeSummary("changed", changes), Changes: changes,
-				}))
+				}, e.repo))
 				if err != nil {
 					return err
 				}

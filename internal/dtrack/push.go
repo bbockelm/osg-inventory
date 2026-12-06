@@ -471,11 +471,7 @@ func Push(ctx context.Context, d *db.DB, deps PushDeps) (*PushSummary, error) {
 	if inv.Header.CommitSha == "" || len(inv.Rows) == 0 {
 		return nil, nil
 	}
-	repoURL, err := d.GetState(ctx, db.StateRepoURL)
-	if err != nil {
-		return nil, err
-	}
-	ectx := export.Context{RepoURL: deref(repoURL), CommitSha: inv.Header.CommitSha}
+	ectx := export.ContextOf(inv.Header)
 	// External endpoints (OSG services outside the GitOps repository) have no image or SBOM;
 	// Dependency-Track only gets the GitOps inventory.
 	eps := make([]export.Row, 0, len(inv.Rows))

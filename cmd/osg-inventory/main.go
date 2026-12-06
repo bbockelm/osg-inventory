@@ -27,7 +27,9 @@ Commands:
   serve         serve the web UI, JSON API, export and MCP over HTTP (reads the database)
   mcp           serve a database read-only as an MCP server on stdio
   seed-config   print an inventory.yaml for a GitOps checkout
-                (osg-inventory seed-config <repo> [--repo-url URL])
+                (osg-inventory seed-config <repo> [--repo-url URL], or for several
+                repositories: osg-inventory seed-config --repo NAME=PATH[=URL] ...
+                [--branch NAME=BRANCH ...] [--ssh-key-dir DIR])
   auth          rotate-secret: rotate the MCP authorization server's signing secret
   version       print the version and commit
 `

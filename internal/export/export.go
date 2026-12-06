@@ -16,6 +16,9 @@ import (
 type Context struct {
 	RepoURL   string
 	CommitSha string
+	// Repos are the repositories of a multi-repository inventory: an endpoint with a Repo links
+	// into its repository at its commit. CommitSha is then a fingerprint, not a commit.
+	Repos []model.RepoState
 	// TopologyRepoURL and TopologyCommit locate external endpoints' Topology files.
 	TopologyRepoURL string
 	TopologyCommit  string
@@ -58,6 +61,11 @@ func GitHubCommitURL(repoURL, sha string) string {
 	return base + "/commit/" + sha
 }
 
+// ContextOf is the context of an inventory's header (without the Topology source).
+func ContextOf(h model.InventoryHeader) Context {
+	return Context{RepoURL: h.RepoURL, CommitSha: h.CommitSha, Repos: h.Repos}
+}
+
 // SourceURL is where an endpoint's manifests live: a GitHub link when the repository allows,
 // else the source path. Endpoints of a HelmRelease link to the root the release was found in.
 // An external endpoint links to its Topology file, or gives its observation source
@@ -75,8 +83,17 @@ func SourceURL(ep *model.EndpointView, ctx Context) string {
 	if strings.HasPrefix(p, "helmrelease:") {
 		p = ep.RootParent
 	}
-	if ctx.RepoURL != "" && ctx.CommitSha != "" && p != "" {
-		if u := GitHubTreeURL(ctx.RepoURL, ctx.CommitSha, p); u != "" {
+	repoURL, commit := ctx.RepoURL, ctx.CommitSha
+	if ep.Repo != "" || len(ctx.Repos) > 0 {
+		repoURL, commit = "", ""
+		for _, r := range ctx.Repos {
+			if r.Name == ep.Repo {
+				repoURL, commit = r.URL, r.Commit
+			}
+		}
+	}
+	if repoURL != "" && commit != "" && p != "" {
+		if u := GitHubTreeURL(repoURL, commit, p); u != "" {
 			return u
 		}
 	}
@@ -156,10 +173,18 @@ func deref(s *string) string {
 	return *s
 }
 
+// RepoColumn is the CSV column naming an endpoint's repository, added after Columns for a
+// multi-repository inventory.
+const RepoColumn = "repo"
+
 // CSV renders the inventory as CSV, one row per endpoint with its verdict, CRLF line endings.
 func CSV(inv *model.InventoryResult, ctx Context) string {
+	multi := len(ctx.Repos) > 0
 	var b strings.Builder
 	b.WriteString(strings.Join(Columns, ","))
+	if multi {
+		b.WriteString("," + RepoColumn)
+	}
 	b.WriteString("\r\n")
 	for _, bk := range buckets(inv) {
 		for i := range bk.rows {
@@ -188,6 +213,9 @@ func CSV(inv *model.InventoryResult, ctx Context) string {
 				deref(ep.Model),
 				strings.Join(ep.Notes, "; "),
 				originOf(ep),
+			}
+			if multi {
+				fields = append(fields, ep.Repo)
 			}
 			b.WriteString(joinMap(fields, ",", cell))
 			b.WriteString("\r\n")
@@ -219,7 +247,9 @@ func originOf(ep *model.EndpointView) string {
 type Row struct {
 	Key string `json:"key"`
 	// Origin is gitops or external.
-	Origin    string             `json:"origin"`
+	Origin string `json:"origin"`
+	// Repo is the repository of a multi-repository inventory the endpoint comes from.
+	Repo      string             `json:"repo,omitzero"`
 	Address   string             `json:"address"`
 	Hosts     []string           `json:"hosts"`
 	Ports     []model.PortInfo   `json:"ports"`
@@ -249,6 +279,7 @@ func JSONRow(ep *model.EndpointView, ctx Context) Row {
 	r := Row{
 		Key:       ep.Key,
 		Origin:    originOf(ep),
+		Repo:      ep.Repo,
 		Address:   ep.Address,
 		Hosts:     nonNil(ep.Detail.Hosts),
 		Ports:     nonNil(ep.Detail.Ports),

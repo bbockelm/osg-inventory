@@ -27,7 +27,7 @@ import (
 )
 
 // SchemaVersion is the user_version the migrations bring a database to.
-const SchemaVersion = 9
+const SchemaVersion = 10
 
 const schemaV1 = `
 CREATE TABLE sync_runs (
@@ -326,6 +326,31 @@ ALTER TABLE endpoints ADD COLUMN origin TEXT NOT NULL DEFAULT 'gitops';
 CREATE INDEX endpoints_origin ON endpoints(origin);
 `
 
+// schemaRepos supports inventories of several GitOps repositories. The repo columns name the
+// repository an endpoint, root, render error or sync event comes from; they are NULL in the
+// single-repository form (and for external endpoints). sync_run_repos records each repository a
+// multi-repository sync fetched: its commit, or the error that kept it from being fetched or
+// rendered (commit_sha NULL when it could not be fetched), and the commits of its includes
+// (includes_json, NULL without includes).
+const schemaRepos = `
+ALTER TABLE endpoints ADD COLUMN repo TEXT;
+ALTER TABLE roots ADD COLUMN repo TEXT;
+ALTER TABLE render_errors ADD COLUMN repo TEXT;
+ALTER TABLE endpoint_events ADD COLUMN repo TEXT;
+CREATE TABLE sync_run_repos (
+  sync_run_id INTEGER NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  commit_sha TEXT,
+  error TEXT,
+  includes_json TEXT,
+  PRIMARY KEY (sync_run_id, name)
+);
+CREATE INDEX sync_run_repos_name ON sync_run_repos(name, sync_run_id);
+`
+
 // ErrNoDatabase is returned (wrapped) by OpenReadOnly when the file does not exist yet: the
 // worker has not created it. It matches fs.ErrNotExist too.
 var ErrNoDatabase = fmt.Errorf("no inventory database: %w", fs.ErrNotExist)
@@ -434,7 +459,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents, schemaTopology, schemaObserve, schemaLiveChecks, schemaEOL, schemaOrigin}
+	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents, schemaTopology, schemaObserve, schemaLiveChecks, schemaEOL, schemaOrigin, schemaRepos}
 	for i, stmt := range steps {
 		target := i + 1
 		if version >= target {

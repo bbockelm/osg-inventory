@@ -58,7 +58,9 @@ type Event struct {
 	// SyncRunID and Commit identify the sync that caused the change; ScanID the scan.
 	SyncRunID *int64
 	Commit    string
-	ScanID    *int64
+	// Repo is the repository of a multi-repository inventory the endpoint comes from.
+	Repo   string
+	ScanID *int64
 	// SourceRef is another source's own reference for what caused the change.
 	SourceRef string
 	// Container and Component identify a component, for component events.
@@ -104,11 +106,11 @@ func AppendEvent(ctx context.Context, q Querier, e Event) error {
 	}
 	_, err = q.ExecContext(ctx, `INSERT INTO endpoint_events
       (at, endpoint_id, endpoint_key, kind, source, sync_run_id, commit_sha, scan_id, source_ref, container, component,
-       summary, changes_json, changes_omitted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       summary, changes_json, changes_omitted, repo)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		model.FormatTime(e.At), nullInt(e.EndpointID), e.EndpointKey, e.Kind, e.Source, nullInt(e.SyncRunID),
 		nullIfEmpty(e.Commit), nullInt(e.ScanID), nullIfEmpty(e.SourceRef), nullIfEmpty(e.Container),
-		nullIfEmpty(e.Component), e.Summary, js, omitted)
+		nullIfEmpty(e.Component), e.Summary, js, omitted, nullIfEmpty(e.Repo))
 	if err != nil {
 		return fmt.Errorf("append %s event for %s: %w", e.Kind, e.EndpointKey, err)
 	}
@@ -137,6 +139,8 @@ type ChangeQuery struct {
 	Until time.Time
 	// EndpointKey is an exact endpoint key.
 	EndpointKey string
+	// Repo keeps events about endpoints of one repository of a multi-repository inventory.
+	Repo string
 	// Kinds keeps events of any of these kinds.
 	Kinds []string
 	// Limit caps the events returned; it must be positive.
@@ -161,6 +165,9 @@ func (d *DB) ListChanges(ctx context.Context, q ChangeQuery) (model.ChangesResul
 	if q.EndpointKey != "" {
 		where, args = append(where, "ev.endpoint_key = ?"), append(args, q.EndpointKey)
 	}
+	if q.Repo != "" {
+		where, args = append(where, "ev.repo = ?"), append(args, q.Repo)
+	}
 	if len(q.Kinds) > 0 {
 		where = append(where, "ev.kind IN (?"+strings.Repeat(", ?", len(q.Kinds)-1)+")")
 		for _, k := range q.Kinds {
@@ -169,8 +176,9 @@ func (d *DB) ListChanges(ctx context.Context, q ChangeQuery) (model.ChangesResul
 	}
 	query := `SELECT ev.id, ev.at, ev.kind, ev.source, ev.endpoint_key, ev.endpoint_id, e.address, e.cluster, e.namespace,
         ev.sync_run_id, ev.commit_sha, ev.scan_id, ev.source_ref, ev.container, ev.component, ev.summary,
-        ev.changes_json, ev.changes_omitted
-      FROM endpoint_events ev LEFT JOIN endpoints e ON e.id = ev.endpoint_id`
+        ev.changes_json, ev.changes_omitted, ev.repo, sr.url
+      FROM endpoint_events ev LEFT JOIN endpoints e ON e.id = ev.endpoint_id
+        LEFT JOIN sync_run_repos sr ON sr.sync_run_id = ev.sync_run_id AND sr.name = ev.repo`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -181,12 +189,14 @@ func (d *DB) ListChanges(ctx context.Context, q ChangeQuery) (model.ChangesResul
 			ev                                                 model.ChangeEvent
 			endpointID, syncRun, scanID                        sql.NullInt64
 			address, cluster, namespace, commit, ref, ctr, cmp sql.NullString
+			repo, repoURL                                      sql.NullString
 			changes                                            string
 		)
 		if err := s.Scan(&ev.ID, &ev.At, &ev.Kind, &ev.Source, &ev.EndpointKey, &endpointID, &address, &cluster, &namespace,
-			&syncRun, &commit, &scanID, &ref, &ctr, &cmp, &ev.Summary, &changes, &ev.ChangesOmitted); err != nil {
+			&syncRun, &commit, &scanID, &ref, &ctr, &cmp, &ev.Summary, &changes, &ev.ChangesOmitted, &repo, &repoURL); err != nil {
 			return err
 		}
+		ev.Repo, ev.RepoURL = repo.String, repoURL.String
 		ev.EndpointID, ev.SyncRunID, ev.ScanID = int64Ptr(endpointID), int64Ptr(syncRun), int64Ptr(scanID)
 		ev.Address, ev.Cluster, ev.Namespace = address.String, cluster.String, namespace.String
 		ev.Commit, ev.SourceRef, ev.Container, ev.Component = commit.String, ref.String, ctr.String, cmp.String

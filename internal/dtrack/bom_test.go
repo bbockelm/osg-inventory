@@ -108,6 +108,28 @@ func TestProjectNames(t *testing.T) {
 	}
 }
 
+func TestProjectNamesAcrossRepos(t *testing.T) {
+	row := func(repo, key, address string) export.Row {
+		return ep(func(r *export.Row) { r.Repo, r.Key, r.Address = repo, repo+"/"+key, address })
+	}
+	eps := []export.Row{
+		row("a", "tiger/osg/Ingress/web/x.org", "https://x.org"),
+		row("b", "tiger/osg/Ingress/web/x.org", "https://x.org"),
+		row("a", "tiger/osg/Service/lb", "(dynamic IP)"),
+		row("b", "tiger/osg/Service/lb", "(dynamic IP)"),
+		row("b", "tiger/osg/Ingress/only/y.org", "https://y.org"),
+	}
+	names := ProjectNames(eps)
+	var got []string
+	for _, e := range eps {
+		got = append(got, names[e.Key])
+	}
+	want := []string{"https://x.org (a:tiger/osg/Ingress/web)", "https://x.org (b:tiger/osg/Ingress/web)", "a:tiger/osg/lb", "b:tiger/osg/lb", "https://y.org"}
+	if !slices.Equal(got, want) {
+		t.Errorf("names = %q\nwant %q", got, want)
+	}
+}
+
 func TestServiceFor(t *testing.T) {
 	e := ep(nil)
 	if got := ordjson.MustString(ServiceFor(&e, "n").Get("endpoints")); got != `["https://web.example.org"]` {

@@ -37,11 +37,18 @@ type BackupConfig struct {
 type WorkerEnv struct {
 	InventoryConfig string
 	GitSSHKeyPath   string
-	RepoPath        string
-	SyncInterval    time.Duration
-	ScanInterval    time.Duration
-	RescanAfter     time.Duration
-	NRPAPIBase      string
+	// KnownHostsPath is GIT_KNOWN_HOSTS: the known_hosts file ssh fetches check host keys
+	// against. Empty means ~/.ssh/known_hosts, where unknown hosts are recorded on first contact.
+	KnownHostsPath string
+	RepoPath       string
+	// RepoPaths is REPO_PATHS: existing checkouts of the repositories of a multi-repository
+	// inventory, "name=path,name=path", used as is (see RepoPathFor). Validated by
+	// LoadWorkerEnv.
+	RepoPaths    string
+	SyncInterval time.Duration
+	ScanInterval time.Duration
+	RescanAfter  time.Duration
+	NRPAPIBase   string
 	// NRPAPIKey and NRPModel are both needed for scanning; it is off without them.
 	NRPAPIKey string
 	NRPModel  string
@@ -154,7 +161,12 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 		return e, err
 	}
 	e.GitSSHKeyPath = opt(getenv, "GIT_SSH_KEY_PATH")
+	e.KnownHostsPath = strings.TrimSpace(opt(getenv, "GIT_KNOWN_HOSTS"))
 	e.RepoPath = opt(getenv, "REPO_PATH")
+	e.RepoPaths = strings.TrimSpace(opt(getenv, "REPO_PATHS"))
+	if _, err := ParseRepoPaths(e.RepoPaths); err != nil {
+		return e, err
+	}
 	e.NRPAPIBase = orDefault(opt(getenv, "NRP_API_BASE"), "https://ellm.nrp-nautilus.io/v1")
 	e.NRPAPIKey = opt(getenv, "NRP_API_KEY")
 	e.NRPModel = opt(getenv, "NRP_MODEL")
@@ -192,6 +204,34 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 		return e, err
 	}
 	return e, nil
+}
+
+// ParseRepoPaths reads REPO_PATHS: comma-separated name=path pairs.
+func ParseRepoPaths(s string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, item := range strings.Split(s, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		name, path, ok := strings.Cut(item, "=")
+		name, path = strings.TrimSpace(name), strings.TrimSpace(path)
+		if !ok || !repoNameRe.MatchString(name) || path == "" {
+			return nil, errorf("REPO_PATHS must be name=path pairs separated by commas, not \"%s\"", item)
+		}
+		out[name] = path
+	}
+	return out, nil
+}
+
+// RepoPathFor is the checkout REPO_PATHS gives for a repository of a multi-repository
+// inventory, or "" when it gives none.
+func (e WorkerEnv) RepoPathFor(name string) string {
+	m, err := ParseRepoPaths(e.RepoPaths)
+	if err != nil {
+		return ""
+	}
+	return m[name]
 }
 
 func loadBackup(getenv Getenv, backupURL string) (*BackupConfig, error) {

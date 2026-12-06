@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -12,7 +13,9 @@ import (
 
 // Keys of the worker_state table.
 const (
-	// StateRepoURL is the GitOps repository URL of the latest sync (for source links).
+	// StateRepoURL is the GitOps repository URL of the latest sync (for source links), in the
+	// single-repository form; a multi-repository sync records its repositories with the run
+	// (RecordSyncRunRepos) and clears it.
 	StateRepoURL = "repo_url"
 	// StateScanDisabled says why scanning is off (no NRP key or model), when it is.
 	StateScanDisabled = "scan_disabled"
@@ -95,8 +98,8 @@ func (d *DB) RecordRoots(ctx context.Context, runID int64, roots []model.RootSum
 	err := d.tx(ctx, func(q querier) error {
 		for _, r := range roots {
 			_, err := q.ExecContext(ctx,
-				"INSERT INTO roots (sync_run_id, cluster, namespace, path, origin, parent, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
-				runID, r.Cluster, r.Namespace, r.Path, string(r.Origin), nullIfEmpty(r.Parent), r.Status)
+				"INSERT INTO roots (sync_run_id, cluster, namespace, path, origin, parent, status, repo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				runID, r.Cluster, r.Namespace, r.Path, string(r.Origin), nullIfEmpty(r.Parent), r.Status, nullIfEmpty(r.Repo))
 			if err != nil {
 				return err
 			}
@@ -114,8 +117,8 @@ func (d *DB) RecordRenderErrors(ctx context.Context, runID int64, errs []model.R
 	err := d.tx(ctx, func(q querier) error {
 		for _, e := range errs {
 			_, err := q.ExecContext(ctx,
-				"INSERT INTO render_errors (sync_run_id, cluster, namespace, path, stage, object, message) VALUES (?, ?, ?, ?, ?, ?, ?)",
-				runID, e.Cluster, e.Namespace, e.Path, e.Stage, nullIfEmpty(e.Object), e.Message)
+				"INSERT INTO render_errors (sync_run_id, cluster, namespace, path, stage, object, message, repo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				runID, e.Cluster, e.Namespace, e.Path, e.Stage, nullIfEmpty(e.Object), e.Message, nullIfEmpty(e.Repo))
 			if err != nil {
 				return err
 			}
@@ -126,6 +129,98 @@ func (d *DB) RecordRenderErrors(ctx context.Context, runID int64, errs []model.R
 		return fmt.Errorf("record render errors of sync run %d: %w", runID, err)
 	}
 	return nil
+}
+
+// RecordSyncRunRepos stores the repositories a multi-repository sync run fetched, in config
+// order. A repository's Commit is empty when it could not be fetched.
+func (d *DB) RecordSyncRunRepos(ctx context.Context, runID int64, repos []model.RepoState) error {
+	err := d.tx(ctx, func(q querier) error {
+		for i, r := range repos {
+			var includes any
+			if len(r.Includes) > 0 {
+				js, err := marshalString(r.Includes)
+				if err != nil {
+					return err
+				}
+				includes = js
+			}
+			_, err := q.ExecContext(ctx,
+				"INSERT INTO sync_run_repos (sync_run_id, position, name, url, branch, commit_sha, error, includes_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				runID, i, r.Name, r.URL, r.Branch, nullIfEmpty(r.Commit), nullIfEmpty(r.Error), includes)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("record repositories of sync run %d: %w", runID, err)
+	}
+	return nil
+}
+
+// syncRunRepos returns the repositories of a sync run as recorded: Commit is empty for one that
+// could not be fetched. Nil for a single-repository run.
+func syncRunRepos(ctx context.Context, q querier, runID int64) ([]model.RepoState, error) {
+	var out []model.RepoState
+	err := scanAll(ctx, q, "SELECT name, url, branch, commit_sha, error, includes_json FROM sync_run_repos WHERE sync_run_id=? ORDER BY position",
+		[]any{runID}, func(s scanner) error {
+			var r model.RepoState
+			var commit, errMsg, includes sql.NullString
+			if err := s.Scan(&r.Name, &r.URL, &r.Branch, &commit, &errMsg, &includes); err != nil {
+				return err
+			}
+			r.Commit, r.Error = commit.String, errMsg.String
+			if includes.Valid {
+				if err := json.Unmarshal([]byte(includes.String), &r.Includes); err != nil {
+					return fmt.Errorf("sync run %d repository %s includes_json: %w", runID, r.Name, err)
+				}
+			}
+			out = append(out, r)
+			return nil
+		})
+	return out, err
+}
+
+// latestRepos are the repositories of the latest successful sync run, each with the commit its
+// endpoints come from: for a repository that run could not fetch, the commit of the latest
+// successful run that had one. Nil when that run is of the single-repository form.
+func latestRepos(ctx context.Context, q querier) ([]model.RepoState, error) {
+	var run int64
+	err := q.QueryRowContext(ctx, "SELECT id FROM sync_runs WHERE status='ok' ORDER BY id DESC LIMIT 1").Scan(&run)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	repos, err := syncRunRepos(ctx, q, run)
+	if err != nil {
+		return nil, err
+	}
+	for i := range repos {
+		if repos[i].Commit != "" {
+			continue
+		}
+		var commit sql.NullString
+		err := q.QueryRowContext(ctx, `SELECT r.commit_sha FROM sync_run_repos r JOIN sync_runs s ON s.id = r.sync_run_id
+            WHERE r.name = ? AND r.commit_sha IS NOT NULL AND s.status = 'ok' ORDER BY r.sync_run_id DESC LIMIT 1`, repos[i].Name).Scan(&commit)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		repos[i].Commit = commit.String
+	}
+	return repos, nil
+}
+
+// LatestRepos returns the repositories of the latest successful multi-repository sync (nil for
+// the single-repository form), with the commits their endpoints come from.
+func (d *DB) LatestRepos(ctx context.Context) ([]model.RepoState, error) {
+	repos, err := latestRepos(ctx, d.sql)
+	if err != nil {
+		return nil, fmt.Errorf("latest repositories: %w", err)
+	}
+	return repos, nil
 }
 
 // SetState sets a worker_state key.
