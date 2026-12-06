@@ -62,6 +62,8 @@ type WorkerEnv struct {
 	Topology *TopologyConfig
 	// Observe is nil when OBSERVE_SOURCES is "none".
 	Observe *ObserveConfig
+	// LiveCheck is nil unless LIVECHECK_ENABLED is set.
+	LiveCheck *LiveCheckConfig
 }
 
 // Getenv looks up an environment variable; os.Getenv fits.
@@ -130,6 +132,9 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 	e.SbomDir = e.WorkDir + "/sboms"
 	e.RegistryAuth = opt(getenv, "REGISTRY_AUTH")
 
+	if e.LiveCheck, err = loadLiveCheck(getenv); err != nil {
+		return e, err
+	}
 	if dtURL, dtKey := opt(getenv, "DT_URL"), opt(getenv, "DT_API_KEY"); dtURL != "" && dtKey != "" {
 		interval, err := durationVar(getenv, "DT_PUSH_INTERVAL", "1h")
 		if err != nil {

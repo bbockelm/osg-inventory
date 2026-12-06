@@ -18,6 +18,7 @@ import (
 	"github.com/djw8605/osg-inventory/internal/config"
 	"github.com/djw8605/osg-inventory/internal/db"
 	"github.com/djw8605/osg-inventory/internal/dtrack"
+	"github.com/djw8605/osg-inventory/internal/livecheck"
 	"github.com/djw8605/osg-inventory/internal/model"
 	"github.com/djw8605/osg-inventory/internal/observe"
 	"github.com/djw8605/osg-inventory/internal/scan"
@@ -184,6 +185,20 @@ func (w *Worker) Run(ctx context.Context) error {
 		start(func() {
 			Loop(ctx, eventPruneInterval(keep), w.eventPruneStep(d, keep), func(err error) { w.Log.Error("events.error", "error", errMsg(err)) })
 		})
+	}
+	if lc := w.Env.LiveCheck; lc != nil {
+		step := livecheck.Step(d, lc.Interval, livecheck.Deps{
+			Prober: &livecheck.Prober{Timeout: lc.Timeout}, Concurrency: lc.Concurrency, Now: w.Now, Log: w.Log,
+		})
+		start(func() {
+			Loop(ctx, lc.Interval, step, func(err error) {
+				if ctx.Err() == nil {
+					w.Log.Error("livecheck.error", "error", errMsg(err))
+				}
+			})
+		})
+	} else if err := d.DeleteState(ctx, db.StateLiveCheckLastRun); err != nil {
+		return err
 	}
 	if bk := w.Env.Backup; bk != nil {
 		deps := backup.Deps{Target: backup.TargetFrom(bk), Interval: bk.Interval, ScratchDir: w.Env.TmpDir, Now: w.Now, HTTP: w.HTTP, Log: w.Log}

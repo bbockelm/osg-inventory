@@ -60,8 +60,10 @@ const Instructions = "Read-only view of the OSG inventory: every externally reac
 	"repository and the software versions behind it, found by reading container images. " +
 	"Start with search_inventory; use get_endpoint for evidence, software_versions for one product " +
 	"across the inventory, inventory_status for sync and scan health, recent_changes for what changed and when. " +
-	"service_versions lists the versions external " +
-	"OSG services (HTCondor-CEs, OSPool access points and execute points, Pelican origins and caches) advertise. " + unverifiedHelp
+	"exposure_checks has live DNS/TLS/HTTP checks of the endpoints and eol_report their end-of-life status. " +
+	"service_versions lists the versions external OSG services (HTCondor-CEs, OSPool access points and execute " +
+	"points, Pelican origins and caches) advertise. The topology_* tools and get_topology_resource read a copy of " +
+	"OSG Topology, the registry of OSG sites, resources, services and downtimes. " + unverifiedHelp
 
 func readOnly() *sdk.ToolAnnotations {
 	f := false
@@ -161,6 +163,7 @@ func NewServer(src Source, opts Options) *sdk.Server {
 	addChangeTools(s, t)
 	addTopologyTools(s, t)
 	addObserveTools(s, t)
+	addExposureChecks(s, t)
 	return s
 }
 

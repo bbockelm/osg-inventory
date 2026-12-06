@@ -100,6 +100,10 @@ Worker environment:
 | `OBSERVE_CE_COLLECTOR` | `collector1.opensciencegrid.org:9619,collector2.opensciencegrid.org:9619` | HTCondor-CE central collector; a comma-separated list is one highly available collector |
 | `OBSERVE_OSPOOL_COLLECTOR` | `cm-1.ospool.osg-htc.org:9618,cm-2.ospool.osg-htc.org:9618` | OSPool central manager |
 | `OBSERVE_PELICAN_DIRECTORS` | `https://osdf-director.osg-htc.org` | Comma-separated Pelican director URLs |
+| `LIVECHECK_ENABLED` | `false` | `true` turns on live checks of the listed endpoints (see [Live checks](#live-checks)) |
+| `LIVECHECK_INTERVAL` | `1h` | Time between live check runs |
+| `LIVECHECK_TIMEOUT` | `5s` | Limit for each connection, TLS handshake and HTTP response |
+| `LIVECHECK_CONCURRENCY` | `4` | Hosts probed at once (1 to 16); a host's ports are always probed one at a time |
 
 Web (`serve`) environment:
 
@@ -202,6 +206,38 @@ stays. The collectors listen on ports 9618 and 9619, so a network policy that al
 working. `GET /api/observations?source=&service=&software=&q=&stale=1&census=0` and the MCP tool
 `service_versions` read the results.
 
+## Live checks
+
+With `LIVECHECK_ENABLED=true`, the worker probes what each listed endpoint exposes, every
+`LIVECHECK_INTERVAL`, and keeps the latest result per endpoint and host:port:
+
+- **DNS**: A, AAAA and CNAME of the endpoint's host. Only publicly routable addresses are
+  contacted; a host that resolves only to private ones is reported as `not_public`.
+- **TCP** connect to each TCP port of LoadBalancer Services and host-network pods, 443 for
+  Ingresses with TLS and IngressRouteTCPs, 80 for plain-HTTP Ingresses.
+- **TLS** where the port is recognizably TLS (443, 8443, 636, names such as `https`,
+  `pelican`, `ldaps`): negotiated version and cipher, the certificate's subject, SANs, issuer
+  and expiry, whether the chain verifies against the system roots and covers the host name, and
+  whether a TLS 1.0 or TLS 1.1 handshake is accepted.
+- **HTTP** `GET /` on HTTP(S) ports: status, the redirect target (redirects to another host,
+  port or scheme are not followed), `Server`/`X-Powered-By`-style headers and HSTS. No body is
+  read and no credentials are sent; the User-Agent is `osg-inventory-livecheck`.
+
+Other ports (SSH, HTCondor, rsync, databases) get a TCP connect only. Endpoints sharing a
+host and port are probed once per run. Findings are derived when read: `cert_expired`,
+`cert_expiring`, `cert_untrusted`, `cert_name_mismatch`, `legacy_tls`, `old_tls`,
+`version_header`, `no_hsts`, `plain_http` (HTTP that does not redirect to HTTPS),
+`redirect_to_http` (HTTPS that redirects to plain HTTP),
+`unreachable`, `dns_error`, `not_public`, `tls_error`, `http_error`.
+
+Read them at `GET /api/checks?finding=&status=&endpoint=&days=` (`finding=any` keeps checks with
+a finding; `days` is the `cert_expiring` window, default 30) or with the MCP tool
+`exposure_checks`. Results of a run stay stored when live checks are turned off.
+
+The example [`deploy/networkpolicy.yaml`](deploy/networkpolicy.yaml) lets the pod reach only
+ports 22 and 443; widen its egress rule before enabling live checks, or the other ports show as
+`unreachable`.
+
 ## Backups
 
 A lost database can be rebuilt from git, the registries and the model, but a full rescan takes one
@@ -247,10 +283,14 @@ The stored [OSG Topology](#osg-topology) copy has six more: `topology_search`,
 `topology_links` (which inventory endpoints Topology registers, and which it does not) and
 `topology_status`.
 The inventory is also an MCP server with five read-only tools: `search_inventory` (the search
+The inventory is also an MCP server with five read-only tools: `search_inventory` (the search
 box, same query language and the same three groups), `get_endpoint` (one endpoint with each
 version's evidence), `software_versions` (every version of one product and where it runs),
 `inventory_status` (sync, render and scan health) and `service_versions` (what external OSG
 services advertise, see [External services](#external-services)).
+version's evidence), `software_versions` (every version of one product and where it runs),
+`inventory_status` (sync, render and scan health) and `exposure_checks` (the latest
+[live checks](#live-checks)).
 
 Tool results go to whichever model the MCP client uses, and the inventory is a list of
 internet-facing software versions, so pick the client accordingly.
