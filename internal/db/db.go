@@ -27,7 +27,7 @@ import (
 )
 
 // SchemaVersion is the user_version the migrations bring a database to.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 const schemaV1 = `
 CREATE TABLE sync_runs (
@@ -154,6 +154,120 @@ const schemaV3 = `CREATE TABLE dt_projects (
         pushed_at TEXT NOT NULL
       )`
 
+// schemaTopology holds the OSG Topology repository as of its last ingested commit (see
+// topology.go). An ingest replaces every row.
+const schemaTopology = `
+CREATE TABLE topology_facilities (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  topology_id INTEGER,
+  institution_id TEXT
+);
+
+CREATE TABLE topology_sites (
+  id INTEGER PRIMARY KEY,
+  facility_id INTEGER NOT NULL REFERENCES topology_facilities(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  topology_id INTEGER,
+  long_name TEXT,
+  description TEXT,
+  city TEXT,
+  state TEXT,
+  country TEXT,
+  latitude REAL,
+  longitude REAL,
+  UNIQUE (facility_id, name)
+);
+
+CREATE TABLE topology_resource_groups (
+  id INTEGER PRIMARY KEY,
+  site_id INTEGER NOT NULL REFERENCES topology_sites(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  topology_id INTEGER,
+  description TEXT,
+  production INTEGER NOT NULL,
+  disabled INTEGER NOT NULL,
+  support_center TEXT,
+  file TEXT NOT NULL,
+  UNIQUE (site_id, name)
+);
+
+CREATE TABLE topology_resources (
+  id INTEGER PRIMARY KEY,
+  resource_group_id INTEGER NOT NULL REFERENCES topology_resource_groups(id) ON DELETE CASCADE,
+  name TEXT NOT NULL UNIQUE,
+  topology_id INTEGER,
+  fqdn TEXT NOT NULL,
+  fqdn_aliases_json TEXT NOT NULL DEFAULT '[]',
+  description TEXT,
+  active INTEGER NOT NULL,
+  disabled INTEGER NOT NULL,
+  dn TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  vo_ownership_json TEXT NOT NULL DEFAULT '{}',
+  allowed_vos_json TEXT NOT NULL DEFAULT '[]',
+  contacts_json TEXT NOT NULL DEFAULT '[]',
+  wlcg_json TEXT
+);
+CREATE INDEX topology_resources_fqdn ON topology_resources(fqdn);
+
+CREATE TABLE topology_services (
+  id INTEGER PRIMARY KEY,
+  resource_id INTEGER NOT NULL REFERENCES topology_resources(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER,
+  port_source TEXT,
+  uri TEXT NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  description TEXT,
+  details_json TEXT
+);
+CREATE INDEX topology_services_host ON topology_services(host);
+CREATE INDEX topology_services_type ON topology_services(type);
+
+CREATE TABLE topology_downtimes (
+  id INTEGER PRIMARY KEY,
+  topology_id TEXT NOT NULL,
+  resource_group_id INTEGER NOT NULL REFERENCES topology_resource_groups(id) ON DELETE CASCADE,
+  resource TEXT NOT NULL,
+  class TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  description TEXT,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  created_time TEXT,
+  services_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX topology_downtimes_end ON topology_downtimes(end_time);
+CREATE INDEX topology_downtimes_resource ON topology_downtimes(resource);
+
+CREATE TABLE topology_vos (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  topology_id INTEGER,
+  long_name TEXT,
+  description TEXT,
+  community TEXT,
+  primary_url TEXT,
+  support_url TEXT,
+  disabled INTEGER NOT NULL,
+  fields_of_science_json TEXT NOT NULL DEFAULT '[]',
+  contacts_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE topology_projects (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  topology_id TEXT,
+  pi_name TEXT,
+  organization TEXT,
+  department TEXT,
+  field_of_science TEXT,
+  description TEXT
+);
+`
+
 // ErrNoDatabase is returned (wrapped) by OpenReadOnly when the file does not exist yet: the
 // worker has not created it. It matches fs.ErrNotExist too.
 var ErrNoDatabase = fmt.Errorf("no inventory database: %w", fs.ErrNotExist)
@@ -262,7 +376,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents}
+	steps := []string{schemaV1, schemaV2, schemaV3, schemaEvents, schemaTopology}
 	for i, stmt := range steps {
 		target := i + 1
 		if version >= target {

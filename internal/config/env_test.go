@@ -29,6 +29,10 @@ func TestLoadWorkerEnvDefaults(t *testing.T) {
 		SbomDir:         "work/sboms",
 		EventRetention:  365 * 24 * time.Hour,
 	}
+	if e.Topology == nil || *e.Topology != (TopologyConfig{RepoURL: "https://github.com/opensciencegrid/topology.git", Branch: "master", Interval: time.Hour}) {
+		t.Errorf("default topology = %+v", e.Topology)
+	}
+	e.Topology = nil
 	if e != want {
 		t.Errorf("defaults = %+v\nwant %+v", e, want)
 	}
@@ -67,6 +71,7 @@ func TestLoadWorkerEnvOverrides(t *testing.T) {
 		TmpDir:          "/scratch",
 		SbomDir:         "/w/sboms",
 	}
+	e.Topology = nil
 	if e != want {
 		t.Errorf("overrides = %+v\nwant %+v", e, want)
 	}

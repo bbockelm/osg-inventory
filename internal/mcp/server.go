@@ -157,6 +157,7 @@ func NewServer(src Source, opts Options) *sdk.Server {
 		Annotations: readOnly(),
 	}, t.inventoryStatus)
 	addChangeTools(s, t)
+	addTopologyTools(s, t)
 	return s
 }
 

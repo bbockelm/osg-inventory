@@ -187,6 +187,9 @@ func (w *Worker) Run(ctx context.Context) error {
 				func(err error) { w.Log.Error("loop.error", "error", errMsg(err)) })
 		})
 	}
+	if tc := w.Env.Topology; tc != nil {
+		start(func() { Loop(ctx, tc.Interval, w.topologyStep(d, tc), w.onTopologyError(ctx, d)) })
+	}
 	wg.Wait()
 	return nil
 }

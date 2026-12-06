@@ -89,6 +89,11 @@ Worker environment:
 | `BACKUP_S3_REGION` | `us-east-1` | Region the requests are signed for |
 | `BACKUP_INTERVAL` | `6h` | Time between snapshots |
 | `EVENT_RETENTION` | `365d` | How long the endpoint change history is kept (see [Change history](#change-history)); `0d` keeps it forever |
+| `TOPOLOGY_ENABLED` | `true` | Keep a copy of [OSG Topology](#osg-topology); `false` turns it off |
+| `TOPOLOGY_REPO_URL` | `https://github.com/opensciencegrid/topology.git` | Public Topology repository (shallow clone over HTTPS, no key) |
+| `TOPOLOGY_BRANCH` | `master` | Branch to follow |
+| `TOPOLOGY_INTERVAL` | `1h` | How often to fetch it |
+| `TOPOLOGY_REPO_PATH` | | Read an existing checkout instead of cloning (local development) |
 
 Web (`serve`) environment:
 
@@ -142,6 +147,33 @@ The worker records what changed about each endpoint, in the same transaction as 
 from now (`7d`); `endpoint` is an exact endpoint key; `kind` may be repeated or comma-separated;
 `limit` defaults to 100 (at most 1000), and `truncated` says whether more matched. The worker deletes
 events older than `EVENT_RETENTION` once a day.
+## OSG Topology
+
+The worker also keeps a copy of [OSG Topology](https://github.com/opensciencegrid/topology), the
+public registry of OSG facilities, sites, resource groups, resources and their services, downtimes,
+VOs and projects. Every `TOPOLOGY_INTERVAL` it fetches the repository (a shallow clone in
+`$WORK_DIR/topology`) and, when the commit changed, replaces the `topology_*` tables with what it
+parses. A file that does not parse is skipped and listed in the status; a commit with no resources
+never replaces the stored copy. Only what the repository publishes is kept: contacts carry their
+names and Topology IDs, never email addresses.
+
+Each service gets a host and port: the `uri_override` or `endpoint_override` in its Details when
+there is one (`portSource: topology`), else the resource's FQDN and, for a few service types, their
+usual port (`portSource: conventional`: CE 9619, Submit Node and Condor Collector 9618, Squid 3128,
+GridFtp 2811, XRootD origin 1094, XRootD cache, CVMFS Stratum-1 and Software Repo Mirror 8000).
+Inventory endpoints are linked to the resources registered on their host names (resource FQDN,
+FQDN alias, or a service host).
+
+Read API (all `GET`, read from the database, never from upstream):
+
+| Path | Returns |
+| --- | --- |
+| `/api/topology/status` | Stored commit, ingest and fetch times, last error, skipped files, row counts |
+| `/api/topology/search?q=&limit=` | Resources, resource groups, sites, facilities, VOs and projects matching every term |
+| `/api/topology/resource?name=` | One resource by name or host: services, downtimes, contacts, linked inventory endpoints |
+| `/api/topology/services?type=&vo=&facility=&site=&resourceGroup=&resource=&host=&active=&disabled=&hidden=&limit=` | Registered services |
+| `/api/topology/downtimes?when=&resource=&site=&facility=&host=&limit=` | Downtimes; `when` is `current`, `future`, `upcoming` (default), `past` or `all` |
+| `/api/topology/links?endpoint=&resource=` | Inventory endpoints linked to Topology resources, and those whose hosts Topology does not list |
 
 ## Backups
 
@@ -182,6 +214,11 @@ box, same query language and the same three groups), `get_endpoint` (one endpoin
 version's evidence), `software_versions` (every version of one product and where it runs),
 `inventory_status` (sync, render and scan health) and `recent_changes` (the
 [change history](#change-history)).
+
+The stored [OSG Topology](#osg-topology) copy has six more: `topology_search`,
+`get_topology_resource`, `topology_services` (by service type, VO, site, ...), `topology_downtimes`,
+`topology_links` (which inventory endpoints Topology registers, and which it does not) and
+`topology_status`.
 
 Tool results go to whichever model the MCP client uses, and the inventory is a list of
 internet-facing software versions, so pick the client accordingly.

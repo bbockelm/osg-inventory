@@ -58,6 +58,8 @@ type WorkerEnv struct {
 	Backup          *BackupConfig
 	// EventRetention is how long endpoint change events are kept; 0 keeps them forever.
 	EventRetention time.Duration
+	// Topology is nil when TOPOLOGY_ENABLED is false.
+	Topology *TopologyConfig
 }
 
 // Getenv looks up an environment variable; os.Getenv fits.
@@ -136,6 +138,9 @@ func LoadWorkerEnv(getenv Getenv) (WorkerEnv, error) {
 			APIKey:   strings.TrimSpace(dtKey),
 			Interval: interval,
 		}
+	}
+	if e.Topology, err = loadTopology(getenv); err != nil {
+		return e, err
 	}
 	return e, nil
 }
