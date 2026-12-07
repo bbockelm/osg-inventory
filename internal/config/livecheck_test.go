@@ -26,9 +26,11 @@ func TestLiveCheckEnv(t *testing.T) {
 	}{
 		{"off by default", with(), nil, false},
 		{"off when false", with("LIVECHECK_ENABLED", "false"), nil, false},
-		{"defaults", with("LIVECHECK_ENABLED", "true"), &LiveCheckConfig{Interval: time.Hour, Timeout: 5 * time.Second, Concurrency: 4}, false},
-		{"set", with("LIVECHECK_ENABLED", "1", "LIVECHECK_INTERVAL", "6h", "LIVECHECK_TIMEOUT", "10s", "LIVECHECK_CONCURRENCY", "2"),
-			&LiveCheckConfig{Interval: 6 * time.Hour, Timeout: 10 * time.Second, Concurrency: 2}, false},
+		{"defaults", with("LIVECHECK_ENABLED", "true"), &LiveCheckConfig{Interval: time.Hour, Timeout: 5 * time.Second, Concurrency: 4, Scope: "gitops"}, false},
+		{"set", with("LIVECHECK_ENABLED", "1", "LIVECHECK_INTERVAL", "6h", "LIVECHECK_TIMEOUT", "10s", "LIVECHECK_CONCURRENCY", "2", "LIVECHECK_SCOPE", "All"),
+			&LiveCheckConfig{Interval: 6 * time.Hour, Timeout: 10 * time.Second, Concurrency: 2, Scope: "all"}, false},
+		{"gitops scope", with("LIVECHECK_ENABLED", "true", "LIVECHECK_SCOPE", "gitops"), &LiveCheckConfig{Interval: time.Hour, Timeout: 5 * time.Second, Concurrency: 4, Scope: "gitops"}, false},
+		{"bad scope", with("LIVECHECK_ENABLED", "true", "LIVECHECK_SCOPE", "external"), nil, true},
 		{"concurrency too high", with("LIVECHECK_ENABLED", "yes", "LIVECHECK_CONCURRENCY", "64"), nil, true},
 		{"bad interval", with("LIVECHECK_ENABLED", "on", "LIVECHECK_INTERVAL", "soon"), nil, true},
 	} {

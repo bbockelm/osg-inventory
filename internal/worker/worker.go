@@ -199,7 +199,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	if lc := w.Env.LiveCheck; lc != nil {
 		step := livecheck.Step(d, lc.Interval, livecheck.Deps{
-			Prober: &livecheck.Prober{Timeout: lc.Timeout}, Concurrency: lc.Concurrency, Now: w.Now, Log: w.Log,
+			Prober: &livecheck.Prober{Timeout: lc.Timeout}, Concurrency: lc.Concurrency,
+			External: lc.Scope == config.LiveCheckScopeAll, Now: w.Now, Log: w.Log,
 		})
 		start(func() {
 			Loop(ctx, lc.Interval, step, func(err error) {

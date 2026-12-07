@@ -157,3 +157,39 @@ func checkFilters(t *testing.T, d *db.DB, aKey, bKey string, tlsPort, closed int
 	}
 
 }
+
+func TestRunScopeExcludesExternal(t *testing.T) {
+	ctx := context.Background()
+	d, _ := dbtest.Open(t)
+	closed := closedPort(t)
+	g := endpoint("tiger/osg/Service/g", host, model.TypeHost, model.PortInfo{Port: closed, Protocol: "TCP"})
+	x := endpoint("external/ce/"+host, host, model.TypeHost, model.PortInfo{Port: closed, Protocol: "TCP"})
+	x.Origin, x.Cluster, x.Namespace = model.OriginExternal, "external", "unregistered"
+	x.Detail.Hosts = []string{host}
+	now := time.Now()
+	must[db.UpsertResult](t)(d.UpsertEndpoints(ctx, []model.EndpointRecord{g}, now))
+	must[db.UpsertResult](t)(d.UpsertEndpointsFor(ctx, db.SyncCause{Origin: model.OriginExternal}, []model.EndpointRecord{x}, now))
+	deps := Deps{Prober: prober(newCA(t)), HostPause: -1, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+
+	byScope := func(external bool) (model.LiveCheckRun, []string) {
+		t.Helper()
+		deps.External = external
+		run := must[model.LiveCheckRun](t)(Run(ctx, d, deps))
+		var keys []string
+		for _, c := range must[model.LiveCheckReport](t)(Report(ctx, d, Filter{}, now)).Checks {
+			keys = append(keys, c.Subject)
+		}
+		slices.Sort(keys)
+		return run, keys
+	}
+	if run, keys := byScope(false); run.Excluded != 1 || run.Targets != 1 || !reflect.DeepEqual(keys, []string{g.Key}) {
+		t.Errorf("gitops scope: run %+v, checks %v", run, keys)
+	}
+	if run, keys := byScope(true); run.Excluded != 0 || !reflect.DeepEqual(keys, []string{x.Key, g.Key}) {
+		t.Errorf("all: run %+v, checks %v", run, keys)
+	}
+	// Narrowing the scope again prunes the external endpoint's stored check.
+	if run, keys := byScope(false); run.Excluded != 1 || !reflect.DeepEqual(keys, []string{g.Key}) {
+		t.Errorf("narrowed: run %+v, checks %v", run, keys)
+	}
+}

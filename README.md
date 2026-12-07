@@ -195,6 +195,7 @@ Worker environment:
 | `LIVECHECK_INTERVAL` | `1h` | Time between live check runs |
 | `LIVECHECK_TIMEOUT` | `5s` | Limit for each connection, TLS handshake and HTTP response |
 | `LIVECHECK_CONCURRENCY` | `4` | Hosts probed at once (1 to 16); a host's ports are always probed one at a time |
+| `LIVECHECK_SCOPE` | `gitops` | `gitops` probes the endpoints from the GitOps repositories; `all` adds the external endpoints |
 | `EOL_ENABLED` | `true` | Keep an [endoflife.date](https://endoflife.date) catalogue and evaluate end-of-life status (see [End of life](#end-of-life)); `false` turns it off |
 | `EOL_API_URL` | `https://endoflife.date/api/v1` | endoflife.date API v1 base URL |
 | `EOL_REFRESH_INTERVAL` | `24h` | How often the catalogue is fetched (one request for every product); a failed fetch keeps the cached one and is retried after an hour |
@@ -380,7 +381,9 @@ last reconcile under `external`. `/api/changes`, `/api/checks`, `/api/eol` and
 ## Live checks
 
 With `LIVECHECK_ENABLED=true`, the worker probes what each listed endpoint exposes, every
-`LIVECHECK_INTERVAL`, and keeps the latest result per endpoint and host:port:
+`LIVECHECK_INTERVAL`, and keeps the latest result per endpoint and host:port. External
+endpoints are other sites' hosts and are probed only with `LIVECHECK_SCOPE=all`; with the default
+`gitops`, their stored results are removed.
 
 - **DNS**: A, AAAA and CNAME of the endpoint's host. Only publicly routable addresses are
   contacted; a host that resolves only to private ones is reported as `not_public`.
@@ -392,7 +395,7 @@ With `LIVECHECK_ENABLED=true`, the worker probes what each listed endpoint expos
   whether a TLS 1.0 or TLS 1.1 handshake is accepted.
 - **HTTP** `GET /` on HTTP(S) ports: status, the redirect target (redirects to another host,
   port or scheme are not followed), `Server`/`X-Powered-By`-style headers and HSTS. No body is
-  read and no credentials are sent; the User-Agent is `osg-inventory-livecheck`.
+  read and no credentials are sent; the User-Agent starts with `osg-inventory-livecheck`.
 
 Other ports (SSH, HTCondor, rsync, databases) get a TCP connect only; external endpoints are probed
 by role (see [External endpoints](#external-endpoints)). Endpoints sharing a

@@ -21,7 +21,7 @@ import (
 )
 
 // UserAgent identifies the live checks' HTTP requests.
-const UserAgent = "osg-inventory-livecheck"
+const UserAgent = "osg-inventory-livecheck (+https://github.com/bbockelm/osg-inventory#live-checks)"
 
 // DefaultTimeout bounds each connection attempt, handshake and HTTP exchange.
 const DefaultTimeout = 5 * time.Second

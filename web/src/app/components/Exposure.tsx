@@ -106,6 +106,7 @@ function RunStrip({ rep, now }: { rep: LiveCheckReport; now: string }) {
             <strong>{run.endpoints}</strong> endpoints, <strong>{run.targets}</strong> host:port targets
           </li>
           {run.noAddress > 0 && <li>{plural(run.noAddress, "endpoint")} with nothing to probe</li>}
+          {(run.excluded ?? 0) > 0 && <li>{plural(run.excluded ?? 0, "external endpoint")} not probed</li>}
           <li>{plural(run.changed, "result")} changed in that run</li>
         </>
       ) : (
