@@ -134,10 +134,12 @@ type LiveCheckRun struct {
 	StartedAt  string `json:"startedAt"`
 	FinishedAt string `json:"finishedAt"`
 	// Endpoints is how many listed endpoints were considered; Targets how many distinct
-	// host:port probes ran; NoAddress how many endpoints had nothing to probe.
+	// host:port probes ran; NoAddress how many endpoints had nothing to probe; Excluded how
+	// many external endpoints were left out by the scope.
 	Endpoints int `json:"endpoints"`
 	Targets   int `json:"targets"`
 	NoAddress int `json:"noAddress"`
+	Excluded  int `json:"excluded"`
 	Changed   int `json:"changed"`
 }
 

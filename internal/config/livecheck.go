@@ -14,7 +14,16 @@ type LiveCheckConfig struct {
 	Timeout time.Duration
 	// Concurrency is how many hosts are probed at once (1 to MaxLiveCheckConcurrency).
 	Concurrency int
+	// Scope is LiveCheckScopeGitOps (the GitOps endpoints only) or LiveCheckScopeAll (external
+	// endpoints too).
+	Scope string
 }
+
+// LIVECHECK_SCOPE values.
+const (
+	LiveCheckScopeGitOps = "gitops"
+	LiveCheckScopeAll    = "all"
+)
 
 // MaxLiveCheckConcurrency caps LIVECHECK_CONCURRENCY.
 const MaxLiveCheckConcurrency = 16
@@ -47,6 +56,14 @@ func loadLiveCheck(getenv Getenv) (*LiveCheckConfig, error) {
 			return nil, errorf("LIVECHECK_CONCURRENCY must be an integer from 1 to %d, got %q", MaxLiveCheckConcurrency, v)
 		}
 		c.Concurrency = n
+	}
+	switch v := strings.ToLower(strings.TrimSpace(opt(getenv, "LIVECHECK_SCOPE"))); v {
+	case "", LiveCheckScopeGitOps:
+		c.Scope = LiveCheckScopeGitOps
+	case LiveCheckScopeAll:
+		c.Scope = LiveCheckScopeAll
+	default:
+		return nil, errorf("LIVECHECK_SCOPE must be %q or %q, got %q", LiveCheckScopeGitOps, LiveCheckScopeAll, v)
 	}
 	return c, nil
 }

@@ -30,8 +30,11 @@ type Deps struct {
 	// HostPause is the wait between two probes of the same host; DefaultHostPause when 0,
 	// none when negative.
 	HostPause time.Duration
-	Now       func() time.Time
-	Log       *slog.Logger
+	// External includes external endpoints; without it only GitOps endpoints are probed and
+	// stored checks of external endpoints are pruned.
+	External bool
+	Now      func() time.Time
+	Log      *slog.Logger
 }
 
 func (deps *Deps) defaults() {
@@ -74,6 +77,10 @@ func Run(ctx context.Context, d *db.DB, deps Deps) (model.LiveCheckRun, error) {
 	byHost := map[string][]probeKey{}
 	var keep []db.LiveCheckKey
 	for i := range eps {
+		if eps[i].Origin == model.OriginExternal && !deps.External {
+			run.Excluded++
+			continue
+		}
 		ts := TargetsFor(&eps[i].EndpointRecord)
 		if len(ts) == 0 {
 			run.NoAddress++
@@ -227,7 +234,7 @@ func Step(d *db.DB, interval time.Duration, deps Deps) func(ctx context.Context)
 			return 0, err
 		}
 		deps.Log.Info("livecheck.done", "endpoints", run.Endpoints, "targets", run.Targets, "noAddress", run.NoAddress,
-			"changed", run.Changed, "seconds", int(time.Since(started).Round(time.Second).Seconds()))
+			"excluded", run.Excluded, "changed", run.Changed, "seconds", int(time.Since(started).Round(time.Second).Seconds()))
 		return 0, nil
 	}
 }

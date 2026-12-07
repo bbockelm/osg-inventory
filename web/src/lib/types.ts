@@ -355,6 +355,7 @@ export interface LiveCheckRun {
   endpoints: number;
   targets: number;
   noAddress: number;
+  excluded?: number;
   changed: number;
 }
 
