@@ -37,7 +37,6 @@ const (
 	FindingLegacyTLS     = "legacy_tls"
 	FindingOldTLS        = "old_tls"
 	FindingVersionHeader = "version_header"
-	FindingNoHSTS        = "no_hsts"
 	// FindingPlainHTTP is plain HTTP that answers without redirecting to HTTPS.
 	FindingPlainHTTP = "plain_http"
 	FindingNotPublic = "not_public"

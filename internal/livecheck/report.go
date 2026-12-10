@@ -20,7 +20,7 @@ const DefaultExpiringDays = 30
 var Findings = []string{
 	model.FindingDNSError, model.FindingNotPublic, model.FindingUnreachable, model.FindingTLSError, model.FindingHTTPError,
 	model.FindingCertExpired, model.FindingCertExpiring, model.FindingCertUntrusted, model.FindingCertNameWrong,
-	model.FindingLegacyTLS, model.FindingOldTLS, model.FindingVersionHeader, model.FindingNoHSTS, model.FindingPlainHTTP,
+	model.FindingLegacyTLS, model.FindingOldTLS, model.FindingVersionHeader, model.FindingPlainHTTP,
 	model.FindingRedirectToHTTP,
 }
 
@@ -178,9 +178,6 @@ func httpFindings(probe string, h *model.LiveHTTP) []string {
 			out = append(out, model.FindingVersionHeader)
 			break
 		}
-	}
-	if probe == model.ProbeHTTPS && h.HSTS == "" {
-		out = append(out, model.FindingNoHSTS)
 	}
 	toHTTPS := h.Status >= 300 && h.Status <= 399 && strings.HasPrefix(strings.ToLower(h.Location), "https://")
 	if probe == model.ProbeHTTP && !toHTTPS {

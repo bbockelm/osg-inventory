@@ -42,11 +42,11 @@ func TestExternalTargets(t *testing.T) {
 	}
 }
 
-func result(status string, tlsVersion string, hsts string) *model.LiveCheckResult {
+func result(status string, tlsVersion string, server string) *model.LiveCheckResult {
 	r := &model.LiveCheckResult{Host: "origin.example.org", Port: 8443, Probe: model.ProbeHTTPS, Status: status}
 	if tlsVersion != "" {
 		r.TLS = &model.LiveTLS{Version: tlsVersion, ChainValid: true, HostnameMatch: true, NotAfter: "2027-06-01T00:00:00.000Z"}
-		r.HTTP = &model.LiveHTTP{Status: 200, HSTS: hsts, Headers: map[string]string{}}
+		r.HTTP = &model.LiveHTTP{Status: 200, Headers: map[string]string{"Server": server}}
 	}
 	return r
 }
@@ -60,9 +60,9 @@ func TestCompareResults(t *testing.T) {
 		}
 		return string(b)
 	}
-	ok := result(model.CheckOK, "TLS 1.3", "max-age=1")
+	ok := result(model.CheckOK, "TLS 1.3", "nginx")
 	// Same status and findings: not a change even though the result differs.
-	other := result(model.CheckOK, "TLS 1.2", "max-age=2")
+	other := result(model.CheckOK, "TLS 1.2", "nginx")
 	if c := CompareResults(js(ok), other, now); c != nil {
 		t.Errorf("same findings: %+v", c)
 	}
@@ -71,13 +71,18 @@ func TestCompareResults(t *testing.T) {
 		len(c.Changes) != 2 || c.Changes[0].Field != "status" || string(c.Changes[1].Before) != `[]` || string(c.Changes[1].After) != `["unreachable"]` {
 		t.Errorf("unreachable: %+v", c)
 	}
-	c = CompareResults(js(ok), result(model.CheckOK, "TLS 1.3", ""), now)
-	if c == nil || c.Summary != "live check origin.example.org:8443 (https): new no_hsts" || len(c.Changes) != 1 {
-		t.Errorf("no hsts: %+v", c)
+	c = CompareResults(js(ok), result(model.CheckOK, "TLS 1.3", "nginx/1.25.3"), now)
+	if c == nil || c.Summary != "live check origin.example.org:8443 (https): new version_header" || len(c.Changes) != 1 {
+		t.Errorf("version header: %+v", c)
 	}
-	c = CompareResults(js(result(model.CheckOK, "TLS 1.3", "")), ok, now)
-	if c == nil || c.Summary != "live check origin.example.org:8443 (https): cleared no_hsts" {
-		t.Errorf("hsts back: %+v", c)
+	c = CompareResults(js(result(model.CheckOK, "TLS 1.3", "nginx/1.25.3")), ok, now)
+	if c == nil || c.Summary != "live check origin.example.org:8443 (https): cleared version_header" {
+		t.Errorf("version header gone: %+v", c)
+	}
+	// A stored result from before no_hsts was dropped: a missing HSTS header is no change.
+	noHSTS := result(model.CheckOK, "TLS 1.3", "nginx")
+	if c := CompareResults(js(noHSTS), ok, now); c != nil {
+		t.Errorf("missing HSTS gave a change: %+v", c)
 	}
 	if CompareResults("not json", ok, now) != nil {
 		t.Error("an unreadable stored result gave a change")

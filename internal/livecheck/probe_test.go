@@ -120,7 +120,7 @@ func TestCheckLegacyTLSUntrustedExpiringMismatch(t *testing.T) {
 		t.Errorf("http %+v", r.HTTP)
 	}
 	got := FindingsOf(&r, time.Now(), 30)
-	want := []string{model.FindingCertExpiring, model.FindingCertUntrusted, model.FindingCertNameWrong, model.FindingLegacyTLS, model.FindingNoHSTS}
+	want := []string{model.FindingCertExpiring, model.FindingCertUntrusted, model.FindingCertNameWrong, model.FindingLegacyTLS}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("findings %v, want %v", got, want)
 	}

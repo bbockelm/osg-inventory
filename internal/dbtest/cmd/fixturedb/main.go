@@ -266,7 +266,7 @@ func events(ctx context.Context, d *db.DB, now time.Time) error {
 			SourceRef: "cache.example.org:8443", Summary: "cache.example.org:8443: new finding cert_expiring",
 			Changes: []model.FieldChange{
 				{Field: "status", Before: json.RawMessage(`"ok"`), After: json.RawMessage(`"ok"`)},
-				{Field: "findings", Before: json.RawMessage(`["no_hsts"]`), After: json.RawMessage(`["cert_expiring","no_hsts"]`)},
+				{Field: "findings", Before: json.RawMessage(`["version_header"]`), After: json.RawMessage(`["cert_expiring","version_header"]`)},
 			},
 		}),
 		d.AppendEvent(ctx, db.Event{

@@ -401,7 +401,7 @@ Other ports (SSH, HTCondor, rsync, databases) get a TCP connect only; external e
 by role (see [External endpoints](#external-endpoints)). Endpoints sharing a
 host and port are probed once per run. Findings are derived when read: `cert_expired`,
 `cert_expiring`, `cert_untrusted`, `cert_name_mismatch`, `legacy_tls`, `old_tls`,
-`version_header`, `no_hsts`, `plain_http` (HTTP that does not redirect to HTTPS),
+`version_header`, `plain_http` (HTTP that does not redirect to HTTPS),
 `redirect_to_http` (HTTPS that redirects to plain HTTP),
 `unreachable`, `dns_error`, `not_public`, `tls_error`, `http_error`.
 
