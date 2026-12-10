@@ -29,7 +29,6 @@ export const FINDINGS: { code: string; label: string; explain: (days: number) =>
   { code: "legacy_tls", label: "Accepts TLS 1.0/1.1", explain: () => "A TLS 1.0 or TLS 1.1 handshake succeeds." },
   { code: "old_tls", label: "Old TLS negotiated", explain: () => "The negotiated protocol is older than TLS 1.2." },
   { code: "version_header", label: "Version in headers", explain: () => "A response header names a software version." },
-  { code: "no_hsts", label: "No HSTS", explain: () => "HTTPS without a Strict-Transport-Security header." },
   { code: "tls_error", label: "TLS failed", explain: () => "The TLS handshake failed." },
   { code: "http_error", label: "HTTP failed", explain: () => "GET / did not get an answer." },
   { code: "unreachable", label: "Unreachable", explain: () => "No TCP connection to the port." },
