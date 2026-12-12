@@ -220,7 +220,8 @@ and [MCP](#mcp)):
 | `WEB_LOGIN` | `true` | With `PUBLIC_URL` set, every page and API request needs a signed-in session. `false` leaves the web UI and API to a proxy in front of the server. `true` without `PUBLIC_URL` is an error |
 | `AUTH_SESSION_TTL` | `24h` | Web session lifetime from sign-in; the user signs in again after it |
 | `OIDC_ISSUER` | `https://cilogon.org` | Upstream OpenID provider users sign in at |
-| `OIDC_CLIENT_ID` | (required) | The site's client at that provider; its redirect URLs must include `PUBLIC_URL/mcp/oauth2/callback`, which web login and MCP share |
+| `OIDC_CLIENT_ID` | (required) | The site's client at that provider; its redirect URLs must include `PUBLIC_URL` + `OIDC_CALLBACK_PATH`, which web login and MCP share |
+| `OIDC_CALLBACK_PATH` | `/mcp/oauth2/callback` | Path of that redirect URL. Without a login proxy in front, `/oauth2/callback` keeps the URL an oauth2-proxy client is already registered with. It may not be under `/api`, `/auth`, `/mcp` (other than the default), `/export`, `/healthz`, `/_next` or `/.well-known` |
 | `OIDC_CLIENT_SECRET` | (required) | Its secret, or `OIDC_CLIENT_SECRET_FILE` naming a file that holds it |
 | `OIDC_SCOPES` | `openid email org.cilogon.userinfo` | Scopes requested upstream; each must be approved for the client |
 | `OIDC_ALLOWED_GROUPS` | (required) | Comma-separated groups; a user must be in one to sign in to the web UI (with web login) or authorize an MCP client. Use fully qualified COmanage names (`CO:COU:OSG-Staff:members:active`) |
@@ -488,11 +489,14 @@ page; an API or export request without one gets 401. The user must be in one of
 login ends on a 403 page. The check is repeated on every request.
 
 Only these paths answer without a session: `/healthz`, `/mcp` (bearer tokens), the
-authorization server's endpoints under `/mcp/oauth2/`, the `/.well-known/oauth-*` metadata
-documents, `/auth/login` and `/auth/logout`.
+authorization server's endpoints under `/mcp/oauth2/`, the upstream callback
+(`OIDC_CALLBACK_PATH`), the `/.well-known/oauth-*` metadata documents, `/auth/login` and
+`/auth/logout`.
 
 Web login and MCP use the same CILogon client and the same redirect URL,
-`PUBLIC_URL/mcp/oauth2/callback`. A session lasts `AUTH_SESSION_TTL` (default 24h) from sign-in,
+`PUBLIC_URL/mcp/oauth2/callback` by default. A deployment that replaces oauth2-proxy with web
+login can set `OIDC_CALLBACK_PATH=/oauth2/callback` and keep the proxy's client and redirect URL
+unchanged. A session lasts `AUTH_SESSION_TTL` (default 24h) from sign-in,
 in a `__Host-` cookie (Secure, HttpOnly, SameSite=Lax); the server keeps only a hash of its ID in
 `AUTH_DB_PATH`. The header of every page shows the signed-in user and a Sign out button, which
 ends the session on the server. Session cookies do not authorize `/mcp`, and MCP access tokens
@@ -544,8 +548,9 @@ authorization server for it (metadata discovery, dynamic client registration, PK
 in through CILogon (`OIDC_*`) and must be in one of `OIDC_ALLOWED_GROUPS`; the check is repeated
 on every request and refresh, so removing someone from the group ends their access within
 `AUTH_REFRESH_TOKEN_TTL`. The authorization server's endpoints are under `/mcp/oauth2/`
-(oauth2-proxy owns `/oauth2/`), and `PUBLIC_URL/mcp/oauth2/callback` must be a redirect URL of
-the CILogon client (the same one web login uses). `AUTH_KEK_FILE` and `AUTH_TRUSTED_PROXIES` are required once `PUBLIC_URL` is
+(clear of oauth2-proxy's `/oauth2/`), and `PUBLIC_URL` + `OIDC_CALLBACK_PATH` (default
+`/mcp/oauth2/callback`) must be a redirect URL of the CILogon client (the same one web login
+uses). `AUTH_KEK_FILE` and `AUTH_TRUSTED_PROXIES` are required once `PUBLIC_URL` is
 set: `serve` refuses to start without them.
 
 ```bash

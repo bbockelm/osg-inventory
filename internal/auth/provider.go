@@ -21,8 +21,9 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc7591"
 )
 
-// Paths served by Register. The authorization server endpoints live under /mcp/oauth2/ because the
-// browser-facing proxy in front of the inventory owns /oauth2/.
+// Paths served by Register. The authorization server endpoints live under /mcp/oauth2/, clear of the
+// /oauth2/ of a login proxy in front of the inventory. The upstream callback is callbackPath unless
+// OIDC_CALLBACK_PATH moves it (Config.callback).
 const (
 	mcpPath              = "/mcp"
 	oauthPrefix          = "/mcp/oauth2"
@@ -324,7 +325,7 @@ func (p *Provider) routes() []route {
 	}
 	add("GET "+authorizePath, p.handleAuthorize)
 	add("POST "+authorizePath, p.handleAuthorize)
-	add("GET "+callbackPath, p.handleCallback)
+	add("GET "+p.cfg.callback(), p.handleCallback)
 	add("GET "+consentPath, p.handleConsent)
 	add("POST "+consentPath, p.handleConsent)
 	if p.cfg.WebLogin {

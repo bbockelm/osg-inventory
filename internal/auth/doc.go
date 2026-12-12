@@ -20,6 +20,7 @@
 //	POST /mcp/oauth2/register                        dynamic client registration
 //	POST /mcp/oauth2/revoke                          token revocation
 //	GET  /mcp/oauth2/callback                        redirect URI registered at the upstream provider
+//	                                                 (OIDC_CALLBACK_PATH moves it, e.g. to /oauth2/callback)
 //	GET  /mcp/oauth2/consent                         consent page (POST records the decision)
 //	GET  /auth/login?next=/path                      web login: signs the browser in, then returns to next
 //	POST /auth/logout                                web logout
@@ -35,7 +36,7 @@
 // # Web login
 //
 // /auth/login starts an upstream login of the web kind; /mcp/oauth2/authorize starts one of the MCP kind.
-// Both go through the one callback, PUBLIC_URL/mcp/oauth2/callback, with the same state, PKCE, nonce and
+// Both go through the one callback, PUBLIC_URL+OIDC_CALLBACK_PATH, with the same state, PKCE, nonce and
 // browser binding. The kind is stored with the pending login and decides what the callback does: an MCP
 // login continues to the consent page, a web login starts a session. The same access policy applies to
 // both; a user it refuses gets a 403 page and no session.
@@ -85,7 +86,9 @@
 //	                         It is the OAuth issuer; the protected resource is PUBLIC_URL/mcp.
 //	OIDC_ISSUER              upstream OpenID provider. Default https://cilogon.org.
 //	OIDC_CLIENT_ID           required. The inventory's client at the upstream provider, whose redirect URIs
-//	                         must include PUBLIC_URL/mcp/oauth2/callback.
+//	                         must include PUBLIC_URL+OIDC_CALLBACK_PATH.
+//	OIDC_CALLBACK_PATH       path of that redirect URI. Default /mcp/oauth2/callback; /oauth2/callback
+//	                         when no login proxy is in front. Not under the server's own paths.
 //	OIDC_CLIENT_SECRET       required, or OIDC_CLIENT_SECRET_FILE naming a file that holds it.
 //	OIDC_SCOPES              scopes requested upstream. Default "openid email org.cilogon.userinfo".
 //	                         Every scope must be approved for the client at the provider.

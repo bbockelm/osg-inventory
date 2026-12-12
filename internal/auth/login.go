@@ -104,7 +104,7 @@ func (u *upstream) oauthConfig(p *oidc.Provider) *xoauth2.Config {
 		ClientID:     u.cfg.OIDCClientID,
 		ClientSecret: u.cfg.OIDCClientSecret,
 		Endpoint:     p.Endpoint(),
-		RedirectURL:  u.cfg.PublicURL + callbackPath,
+		RedirectURL:  u.cfg.PublicURL + u.cfg.callback(),
 		Scopes:       u.cfg.OIDCScopes,
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,10 @@ type Config struct {
 	AccessTokenLifetime  time.Duration
 	RefreshTokenLifetime time.Duration
 	AuthCodeLifetime     time.Duration
+
+	// CallbackPath is the path of the redirect URI registered at the upstream provider
+	// (OIDC_CALLBACK_PATH, default /mcp/oauth2/callback). Empty means the default.
+	CallbackPath string
 
 	// WebLogin turns on browser sign-in for the web UI and API (WEB_LOGIN, default true).
 	WebLogin bool
@@ -149,6 +154,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		errs = append(errs, err)
 	}
 	cfg.WebLogin = webLogin
+	cfg.CallbackPath = get("OIDC_CALLBACK_PATH", callbackPath)
+	if err := checkCallbackPath(cfg.CallbackPath); err != nil {
+		errs = append(errs, err)
+	}
 
 	if paths := list("AUTH_KEK_FILE"); len(paths) == 0 {
 		errs = append(errs, errors.New("AUTH_KEK_FILE is required: one or more comma-separated files each holding a 32-byte key (raw or hex), e.g. made with `openssl rand -hex 32`"))
@@ -307,3 +316,40 @@ func parseDuration(s string) (time.Duration, error) {
 }
 
 func (c Config) resource() string { return c.PublicURL + mcpPath }
+
+// callback is the path of the upstream redirect URI.
+func (c Config) callback() string {
+	if c.CallbackPath == "" {
+		return callbackPath
+	}
+	return c.CallbackPath
+}
+
+// reservedPrefixes are the server's own paths, which the upstream callback may not take over.
+var reservedPrefixes = []string{"/api", "/auth", "/export", "/healthz", "/_next", "/.well-known", mcpPath}
+
+// checkCallbackPath checks OIDC_CALLBACK_PATH: a clean absolute path of letters, digits and -._/
+// that is not one of the server's own paths. The default, /mcp/oauth2/callback, is the one exception
+// under /mcp.
+func checkCallbackPath(p string) error {
+	if p == callbackPath {
+		return nil
+	}
+	bad := func(why string) error {
+		return fmt.Errorf("OIDC_CALLBACK_PATH: %q %s", p, why)
+	}
+	if !strings.HasPrefix(p, "/") || len(p) < 2 || len(p) > 256 || path.Clean(p) != p {
+		return bad("must be a clean absolute path such as /oauth2/callback")
+	}
+	for _, r := range p {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("-._/", r) {
+			return bad("may contain only letters, digits and -._/")
+		}
+	}
+	for _, r := range reservedPrefixes {
+		if p == r || strings.HasPrefix(p, r+"/") {
+			return bad("is one of the server's own paths (" + r + ")")
+		}
+	}
+	return nil
+}

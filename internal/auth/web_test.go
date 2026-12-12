@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -67,8 +68,8 @@ func (h *harness) webLogin(b *http.Client, next string) page {
 	if !strings.HasPrefix(up.String(), h.idp.srv.URL+"/authorize") {
 		h.t.Fatalf("/auth/login redirected to %s, not the upstream provider", up)
 	}
-	if up.Query().Get("redirect_uri") != h.srv.URL+callbackPath {
-		h.t.Fatalf("redirect_uri %q, want the one callback %s", up.Query().Get("redirect_uri"), h.srv.URL+callbackPath)
+	if want := h.srv.URL + h.cfg.callback(); up.Query().Get("redirect_uri") != want {
+		h.t.Fatalf("redirect_uri %q, want the one callback %s", up.Query().Get("redirect_uri"), want)
 	}
 	cb := location(h.t, h.get(b, up.String()))
 	return h.get(b, cb.String())
@@ -556,20 +557,36 @@ func TestWebLoginConfig(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
+		if cfg.CallbackPath != callbackPath {
+			t.Errorf("%s: CallbackPath %q, want the default %q", name, cfg.CallbackPath, callbackPath)
+		}
 		if cfg.WebLogin != tc.web || cfg.SessionLifetime != tc.session {
 			t.Errorf("%s: WebLogin %v SessionLifetime %v", name, cfg.WebLogin, cfg.SessionLifetime)
 		}
 	}
 	for name, over := range map[string]map[string]string{
-		"web login yes":    {"WEB_LOGIN": "yes"},
-		"web login typo":   {"WEB_LOGIN": "flase"},
-		"session zero":     {"AUTH_SESSION_TTL": "0"},
-		"session negative": {"AUTH_SESSION_TTL": "-1h"},
-		"session words":    {"AUTH_SESSION_TTL": "a day"},
+		"web login yes":      {"WEB_LOGIN": "yes"},
+		"web login typo":     {"WEB_LOGIN": "flase"},
+		"session zero":       {"AUTH_SESSION_TTL": "0"},
+		"session negative":   {"AUTH_SESSION_TTL": "-1h"},
+		"session words":      {"AUTH_SESSION_TTL": "a day"},
+		"callback relative":  {"OIDC_CALLBACK_PATH": "oauth2/callback"},
+		"callback root":      {"OIDC_CALLBACK_PATH": "/"},
+		"callback unclean":   {"OIDC_CALLBACK_PATH": "/oauth2/../callback"},
+		"callback slash":     {"OIDC_CALLBACK_PATH": "/oauth2/callback/"},
+		"callback double":    {"OIDC_CALLBACK_PATH": "//evil.example/cb"},
+		"callback query":     {"OIDC_CALLBACK_PATH": "/oauth2/callback?x=1"},
+		"callback api":       {"OIDC_CALLBACK_PATH": "/api/callback"},
+		"callback auth":      {"OIDC_CALLBACK_PATH": "/auth/login"},
+		"callback mcp":       {"OIDC_CALLBACK_PATH": "/mcp/oauth2/token"},
+		"callback healthz":   {"OIDC_CALLBACK_PATH": "/healthz"},
+		"callback export":    {"OIDC_CALLBACK_PATH": "/export"},
+		"callback next":      {"OIDC_CALLBACK_PATH": "/_next/cb"},
+		"callback wellknown": {"OIDC_CALLBACK_PATH": "/.well-known/cb"},
 	} {
 		if _, err := load(over); err == nil {
 			t.Errorf("%s: no error", name)
-		} else if v := over["WEB_LOGIN"] + over["AUTH_SESSION_TTL"]; !strings.Contains(err.Error(), v) {
+		} else if v := over["WEB_LOGIN"] + over["AUTH_SESSION_TTL"] + over["OIDC_CALLBACK_PATH"]; !strings.Contains(err.Error(), v) {
 			t.Errorf("%s: error %q does not quote %q", name, err, v)
 		}
 	}
@@ -607,5 +624,48 @@ func TestPublicPaths(t *testing.T) {
 		if p == mcpPath || strings.HasSuffix(p, "/") || strings.Contains(p, "{") {
 			t.Errorf("PublicPaths has a non-exact or MCP path %s", p)
 		}
+	}
+}
+
+// TestMovedCallback: with OIDC_CALLBACK_PATH=/oauth2/callback (no login proxy in front), both sign-ins
+// come back there, it is public, and the default callback path is no longer served.
+func TestMovedCallback(t *testing.T) {
+	cfg, err := func() (Config, error) {
+		env := map[string]string{
+			"PUBLIC_URL": "https://inventory.example.org", "OIDC_CLIENT_ID": "cid", "OIDC_CLIENT_SECRET": "s",
+			"OIDC_ALLOWED_GROUPS": "a", "AUTH_KEK_FILE": writeKEK(t, t.TempDir(), "kek"),
+			"OIDC_CALLBACK_PATH": "/oauth2/callback", "AUTH_TRUSTED_PROXIES": "none",
+		}
+		return LoadConfig(func(k string) string { return env[k] })
+	}()
+	if err != nil || cfg.CallbackPath != "/oauth2/callback" {
+		t.Fatalf("LoadConfig: %q, %v", cfg.CallbackPath, err)
+	}
+
+	h := newHarness(t, func(c *Config) { c.CallbackPath = "/oauth2/callback" })
+	h.serveInventory()
+
+	public := h.p.PublicPaths()
+	if !slices.Contains(public, "/oauth2/callback") || slices.Contains(public, callbackPath) {
+		t.Errorf("PublicPaths %v: want /oauth2/callback and not %s", public, callbackPath)
+	}
+
+	// Web sign-in: webLogin checks the redirect_uri sent upstream is the moved callback.
+	_, c := h.signedIn()
+	if resp := h.withSession(h.srv.URL+"/api/whoami", c.Value); resp.StatusCode != http.StatusOK {
+		t.Errorf("whoami after sign-in through the moved callback: %d %s", resp.StatusCode, resp.Body)
+	}
+
+	// MCP sign-in through the same callback.
+	clientID, redirect := h.registerPublic()
+	verifier, challenge := pkcePair()
+	tok := h.exchange(clientID, h.authorize(clientID, redirect, challenge), verifier, redirect)
+	if resp, _ := h.callMCP(tok.AccessToken); resp.StatusCode != http.StatusOK {
+		t.Errorf("MCP call after sign-in through the moved callback: %d %s", resp.StatusCode, resp.Body)
+	}
+
+	// The default path is now an ordinary page: the gate sends an anonymous browser to sign in.
+	if resp := h.get(h.browser(), h.srv.URL+callbackPath+"?state=x&code=y"); !refusedByGate(resp) {
+		t.Errorf("old callback path without a session: %d %s", resp.StatusCode, resp.Body)
 	}
 }
