@@ -110,6 +110,16 @@ var schema = []string{
 	ALTER TABLE consent_requests ADD COLUMN shown_at INTEGER NOT NULL DEFAULT 0;
 	CREATE INDEX upstream_logins_expires ON upstream_logins (expires_at);
 	CREATE INDEX oauth2_clients_unused ON oauth2_clients (last_used_at);`,
+	`ALTER TABLE upstream_logins ADD COLUMN kind TEXT NOT NULL DEFAULT 'mcp';
+	ALTER TABLE upstream_logins ADD COLUMN next_path TEXT NOT NULL DEFAULT '';
+	CREATE TABLE web_sessions (
+		id_hash       TEXT PRIMARY KEY,
+		subject       TEXT NOT NULL,
+		identity_json TEXT NOT NULL,
+		created_at    INTEGER NOT NULL,
+		expires_at    INTEGER NOT NULL
+	);
+	CREATE INDEX web_sessions_expires ON web_sessions (expires_at);`,
 }
 
 // Global caps on state an unauthenticated caller can create, whatever the per-address limits allow.
@@ -771,11 +781,24 @@ func (s *store) CountClientIDMetadataDocuments(ctx context.Context, domain strin
 
 // ---- upstream login and consent state ----
 
+// Kinds of upstream login. The callback finishes a login according to the kind recorded when it started.
+const (
+	// loginMCP authorizes an MCP client: the callback leads to the consent page.
+	loginMCP = "mcp"
+	// loginWeb signs a browser in to the web UI: the callback starts a web session.
+	loginWeb = "web"
+)
+
 type upstreamLogin struct {
-	BindingHash    string
-	Nonce          string
-	PKCEVerifier   string
+	// Kind is loginMCP or loginWeb.
+	Kind         string
+	BindingHash  string
+	Nonce        string
+	PKCEVerifier string
+	// AuthorizeQuery is the MCP client's authorization request; empty for a web login.
 	AuthorizeQuery string
+	// Next is where a web login returns to, a path on this site; empty for an MCP authorization.
+	Next string
 }
 
 // createUpstreamLogin records a login in progress, failing with errStoreFull when maxPendingLogins are
@@ -783,10 +806,10 @@ type upstreamLogin struct {
 func (s *store) createUpstreamLogin(ctx context.Context, state string, l upstreamLogin, ttl time.Duration) error {
 	now := s.now()
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO upstream_logins (state_hash, binding_hash, nonce, pkce_verifier, authorize_query, expires_at)
-		 SELECT ?, ?, ?, ?, ?, ?
+		`INSERT INTO upstream_logins (state_hash, kind, binding_hash, nonce, pkce_verifier, authorize_query, next_path, expires_at)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?
 		 WHERE (SELECT COUNT(*) FROM upstream_logins WHERE expires_at > ?) < ?`,
-		sha256Hex(state), l.BindingHash, l.Nonce, l.PKCEVerifier, l.AuthorizeQuery, now.Add(ttl).Unix(),
+		sha256Hex(state), l.Kind, l.BindingHash, l.Nonce, l.PKCEVerifier, l.AuthorizeQuery, l.Next, now.Add(ttl).Unix(),
 		now.Unix(), maxPendingLogins)
 	if err != nil {
 		return err
@@ -802,8 +825,8 @@ func (s *store) takeUpstreamLogin(ctx context.Context, state string) (upstreamLo
 	var l upstreamLogin
 	err := s.db.QueryRowContext(ctx,
 		`DELETE FROM upstream_logins WHERE state_hash = ? AND expires_at > ?
-		 RETURNING binding_hash, nonce, pkce_verifier, authorize_query`,
-		sha256Hex(state), s.now().Unix()).Scan(&l.BindingHash, &l.Nonce, &l.PKCEVerifier, &l.AuthorizeQuery)
+		 RETURNING kind, binding_hash, nonce, pkce_verifier, authorize_query, next_path`,
+		sha256Hex(state), s.now().Unix()).Scan(&l.Kind, &l.BindingHash, &l.Nonce, &l.PKCEVerifier, &l.AuthorizeQuery, &l.Next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l, false, nil
 	}
@@ -883,6 +906,45 @@ func (s *store) recordConsentGrant(ctx context.Context, subject, clientID string
 	return err
 }
 
+// ---- web sessions ----
+
+// createWebSession stores a web session for id, keyed by the hash of its ID, until expires.
+func (s *store) createWebSession(ctx context.Context, sessionID string, id Identity, expires time.Time) error {
+	ib, err := json.Marshal(id)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO web_sessions (id_hash, subject, identity_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		sha256Hex(sessionID), id.Subject, string(ib), s.now().Unix(), expires.Unix())
+	return err
+}
+
+// getWebSession returns the identity of an unexpired web session.
+func (s *store) getWebSession(ctx context.Context, sessionID string) (Identity, bool, error) {
+	var id Identity
+	var ib string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT identity_json FROM web_sessions WHERE id_hash = ? AND expires_at > ?`,
+		sha256Hex(sessionID), s.now().Unix()).Scan(&ib)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, false, nil
+	}
+	if err != nil {
+		return id, false, err
+	}
+	if err := json.Unmarshal([]byte(ib), &id); err != nil {
+		return id, false, fmt.Errorf("decoding web session: %w", err)
+	}
+	return id, true, nil
+}
+
+// deleteWebSession ends a web session.
+func (s *store) deleteWebSession(ctx context.Context, sessionID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM web_sessions WHERE id_hash = ?`, sha256Hex(sessionID))
+	return err
+}
+
 // ---- retention ----
 
 // sweep deletes expired state. Registered clients that never obtained a token are removed after a day, and
@@ -898,6 +960,7 @@ func (s *store) sweep(ctx context.Context, idle time.Duration) error {
 		{`DELETE FROM oauth2_pkce_challenges WHERE expires_at < ?`, []any{now}},
 		{`DELETE FROM upstream_logins WHERE expires_at < ?`, []any{now}},
 		{`DELETE FROM consent_requests WHERE expires_at < ?`, []any{now}},
+		{`DELETE FROM web_sessions WHERE expires_at <= ?`, []any{now}},
 		{`DELETE FROM oauth2_clients WHERE last_used_at = 0 AND created_at < ?
 		    AND NOT EXISTS (SELECT 1 FROM oauth2_tokens t WHERE t.client_id = oauth2_clients.id)`,
 			[]any{now - int64((24 * time.Hour).Seconds())}},

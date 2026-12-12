@@ -57,8 +57,8 @@ func webFS(dir string, log *slog.Logger) (fs.FS, error) {
 	return os.DirFS(dir), nil
 }
 
-// serveAuthenticator guards /mcp; when it returns a nil Authenticator, /mcp stays off.
-// Tests replace it.
+// serveAuthenticator guards /mcp and the web UI; when it returns no Authenticator, /mcp stays
+// off, and with no Login the UI and API are open. Tests replace it.
 var serveAuthenticator = authenticatorFromEnv
 
 func runServe(ctx context.Context, args []string, stdout, _ io.Writer) error {
@@ -81,17 +81,22 @@ func runServe(ctx context.Context, args []string, stdout, _ io.Writer) error {
 
 	opts := server.Options{DB: reader, Web: web, Logger: log}
 	if serveAuthenticator != nil {
-		auth, closeAuth, err := serveAuthenticator(ctx, log)
+		sa, err := serveAuthenticator(ctx, os.Getenv, log)
 		if err != nil {
 			return err
 		}
-		if closeAuth != nil {
-			defer func() { _ = closeAuth() }()
+		if sa.close != nil {
+			defer func() { _ = sa.close() }()
 		}
-		if auth != nil {
-			opts.Auth = auth
+		if sa.auth != nil {
+			opts.Auth = sa.auth
 			opts.MCP = mcp.NewHTTPHandler(reader.Get, mcp.Options{Version: version, Logger: log})
 		}
+		opts.Login = sa.login
+	}
+	if opts.Login == nil {
+		log.Warn("web login is off (PUBLIC_URL unset or WEB_LOGIN=false): the web UI and API are not authenticated, " +
+			"and anyone who can reach the server can read the inventory unless a proxy in front of it signs users in")
 	}
 	log.Info("serve starting", "version", version, "commit", commit, "db", env.DBPath, "listen", env.ListenAddr, "web_embedded", webui.Embedded(), "web_dir", env.WebDir)
 	err = server.New(opts).ListenAndServe(ctx, env.ListenAddr)

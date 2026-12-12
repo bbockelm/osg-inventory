@@ -26,7 +26,7 @@ One Go binary, `osg-inventory`, in one image, run as two processes sharing a SQL
 
 | Process | Command | Job |
 | --- | --- | --- |
-| web | `osg-inventory serve` | The table, search, `/status`, the CSV/JSON export and, when configured, MCP over HTTP. Opens the database read-only. The UI is a static export of [`web/`](web/) compiled into the binary. |
+| web | `osg-inventory serve` | The table, search, `/status`, the CSV/JSON export and, when configured, its own sign-in and MCP over HTTP. Opens the database read-only. The UI is a static export of [`web/`](web/) compiled into the binary. |
 | worker | `osg-inventory worker` | **Sync** every 10 minutes: pull the repo, render the configured entry points (kustomize, helm, Flux hops), record endpoints. **Scan** one endpoint every 5 minutes: resolve image digests, pull and catalogue images (go-containerregistry, syft), ask the model, store the result. |
 
 Kustomize, Helm, git, crane and syft are libraries inside the binary. The one outside program
@@ -211,22 +211,26 @@ Web (`serve`) environment:
 | `WEB_DIR` | | Directory with the UI's static export (`web/out`), for a binary built without `-tags embed_frontend`; ignored by one built with it (the image) |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (also read by `mcp`) |
 
-MCP over HTTP (`serve`; off unless `PUBLIC_URL` is set, see [MCP](#mcp)):
+Web login and MCP over HTTP (`serve`; off unless `PUBLIC_URL` is set, see [Web login](#web-login)
+and [MCP](#mcp)):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PUBLIC_URL` | | https origin of the site, no path (`https://inventory.example.org`). Turns on `/mcp` and makes the variables marked required below mandatory |
+| `PUBLIC_URL` | | https origin of the site, no path (`https://inventory.example.org`). Turns on web login and `/mcp` and makes the variables marked required below mandatory |
+| `WEB_LOGIN` | `true` | With `PUBLIC_URL` set, every page and API request needs a signed-in session. `false` leaves the web UI and API to a proxy in front of the server. `true` without `PUBLIC_URL` is an error |
+| `AUTH_SESSION_TTL` | `24h` | Web session lifetime from sign-in; the user signs in again after it |
 | `OIDC_ISSUER` | `https://cilogon.org` | Upstream OpenID provider users sign in at |
-| `OIDC_CLIENT_ID` | (required) | The site's client at that provider; its redirect URLs must include `PUBLIC_URL/mcp/oauth2/callback` |
+| `OIDC_CLIENT_ID` | (required) | The site's client at that provider; its redirect URLs must include `PUBLIC_URL` + `OIDC_CALLBACK_PATH`, which web login and MCP share |
+| `OIDC_CALLBACK_PATH` | `/mcp/oauth2/callback` | Path of that redirect URL. Without a login proxy in front, `/oauth2/callback` keeps the URL an oauth2-proxy client is already registered with. It may not be under `/api`, `/auth`, `/mcp` (other than the default), `/export`, `/healthz`, `/_next` or `/.well-known` |
 | `OIDC_CLIENT_SECRET` | (required) | Its secret, or `OIDC_CLIENT_SECRET_FILE` naming a file that holds it |
 | `OIDC_SCOPES` | `openid email org.cilogon.userinfo` | Scopes requested upstream; each must be approved for the client |
-| `OIDC_ALLOWED_GROUPS` | (required) | Comma-separated groups; a user must be in one. Use fully qualified COmanage names (`CO:COU:OSG-Staff:members:active`) |
+| `OIDC_ALLOWED_GROUPS` | (required) | Comma-separated groups; a user must be in one to sign in to the web UI (with web login) or authorize an MCP client. Use fully qualified COmanage names (`CO:COU:OSG-Staff:members:active`) |
 | `OIDC_GROUPS_CLAIM` | `groups` | Claim holding the user's groups (ID token, else userinfo); CILogon's `isMemberOf` works too |
 | `OIDC_USERNAME_CLAIM` | `eppn` | Claim used as the user's name in logs; falls back to email, then sub |
 | `OIDC_ALLOWED_IDPS` | | Comma-separated identity providers (CILogon's `idp` claim, exact match); unset allows any |
-| `AUTH_DB_PATH` | `data/auth.db` | SQLite file for MCP clients, tokens and sealed signing secrets; not the inventory database |
+| `AUTH_DB_PATH` | `data/auth.db` | SQLite file for MCP clients, tokens, web sessions and sealed signing secrets; not the inventory database |
 | `AUTH_KEK_FILE` | (required) | Comma-separated key files, 32 bytes each, raw or hex (`openssl rand -hex 32`); mode 0600, 0400 or 0440. They encrypt the signing secrets in `AUTH_DB_PATH` |
-| `AUTH_TRUSTED_PROXIES` | (required) | Addresses or CIDRs of every reverse proxy in front of the server (Traefik and oauth2-proxy), `private` for all private ranges, or `none`. Rate limits key on the client address behind them |
+| `AUTH_TRUSTED_PROXIES` | (required) | Addresses or CIDRs of every reverse proxy in front of the server (Traefik, and oauth2-proxy if used), `private` for all private ranges, or `none`. Rate limits key on the client address behind them |
 | `AUTH_ACCESS_TOKEN_TTL` | `1h` | Access token lifetime |
 | `AUTH_REFRESH_TOKEN_TTL` | `7d` | Refresh token lifetime, and the longest a grant lives before the user signs in again |
 | `AUTH_CODE_TTL` | `10m` | Authorization code lifetime (at most 10m) |
@@ -475,6 +479,33 @@ Restore: stop the worker, write the gunzipped `latest/inventory.db.gz` to `DB_PA
 snapshot left off: the next sync brings the endpoints up to date, and scans older than
 `RESCAN_AFTER` are redone.
 
+## Web login
+
+With `PUBLIC_URL` and the `OIDC_*` and `AUTH_*` settings, `serve` signs browser users in itself:
+every page, `/api/*` and `/export` need a signed-in session, and oauth2-proxy in front is optional.
+A browser without a session is sent to `/auth/login`, which signs in at CILogon and returns to the
+page; an API or export request without one gets 401. The user must be in one of
+`OIDC_ALLOWED_GROUPS` (and sign in through one of `OIDC_ALLOWED_IDPS`, when set); otherwise the
+login ends on a 403 page. The check is repeated on every request.
+
+Only these paths answer without a session: `/healthz`, `/mcp` (bearer tokens), the
+authorization server's endpoints under `/mcp/oauth2/`, the upstream callback
+(`OIDC_CALLBACK_PATH`), the `/.well-known/oauth-*` metadata documents, `/auth/login` and
+`/auth/logout`.
+
+Web login and MCP use the same CILogon client and the same redirect URL,
+`PUBLIC_URL/mcp/oauth2/callback` by default. A deployment that replaces oauth2-proxy with web
+login can set `OIDC_CALLBACK_PATH=/oauth2/callback` and keep the proxy's client and redirect URL
+unchanged. A session lasts `AUTH_SESSION_TTL` (default 24h) from sign-in,
+in a `__Host-` cookie (Secure, HttpOnly, SameSite=Lax); the server keeps only a hash of its ID in
+`AUTH_DB_PATH`. The header of every page shows the signed-in user and a Sign out button, which
+ends the session on the server. Session cookies do not authorize `/mcp`, and MCP access tokens
+do not authorize the web UI or API.
+
+`WEB_LOGIN=false` turns web login off and leaves the web UI and API open to whatever reaches the
+server: put an authenticating proxy (oauth2-proxy) in front. `serve` logs a warning at startup
+whenever web login is off.
+
 ## MCP
 
 The inventory is also an MCP server with read-only tools:
@@ -517,8 +548,9 @@ authorization server for it (metadata discovery, dynamic client registration, PK
 in through CILogon (`OIDC_*`) and must be in one of `OIDC_ALLOWED_GROUPS`; the check is repeated
 on every request and refresh, so removing someone from the group ends their access within
 `AUTH_REFRESH_TOKEN_TTL`. The authorization server's endpoints are under `/mcp/oauth2/`
-(oauth2-proxy owns `/oauth2/`), and `PUBLIC_URL/mcp/oauth2/callback` must be a redirect URL of
-the CILogon client. `AUTH_KEK_FILE` and `AUTH_TRUSTED_PROXIES` are required once `PUBLIC_URL` is
+(clear of oauth2-proxy's `/oauth2/`), and `PUBLIC_URL` + `OIDC_CALLBACK_PATH` (default
+`/mcp/oauth2/callback`) must be a redirect URL of the CILogon client (the same one web login
+uses). `AUTH_KEK_FILE` and `AUTH_TRUSTED_PROXIES` are required once `PUBLIC_URL` is
 set: `serve` refuses to start without them.
 
 ```bash
@@ -527,7 +559,8 @@ claude mcp add --transport http osg-inventory https://HOST/mcp
 
 The client opens a browser for the CILogon login and a consent page, then keeps a refresh token.
 
-Never set `OIDC_ALLOWED_GROUPS` to a group every CILogon account can join. Behind oauth2-proxy,
+Never set `OIDC_ALLOWED_GROUPS` to a group every CILogon account can join: with web login on, it
+is the only check on the web UI. Behind oauth2-proxy,
 `/mcp`, the `/mcp/oauth2/` endpoints and the metadata documents must skip the proxy's login
 (anchored `skip_auth_routes` in
 [`deploy/oauth2-proxy-helmrelease.yaml`](deploy/oauth2-proxy-helmrelease.yaml)): the inventory
@@ -631,7 +664,8 @@ namespace that denies all traffic by default, as osgdev does: only the login pro
 pod, and the pod may reach public addresses on ports 22 and 443 (GitHub, the NRP LLM API,
 registries, chart repositories, CILogon), plus OSG's Harbor and its S3 storage, which run on tiger
 itself. MCP over HTTP is commented out in `deployment.yaml` and `oauth2-proxy-helmrelease.yaml`;
-turn both on together.
+turn both on together. That block sets `WEB_LOGIN=false`, so the web UI stays behind oauth2-proxy
+alone; without it the inventory signs users in itself as well (see [Web login](#web-login)).
 These manifests run in tiger's `osgdev` namespace at https://osg-inventory.osgdev.chtc.io
 (tiger-osg-config, `manifests/development/osg-inventory/`).
 

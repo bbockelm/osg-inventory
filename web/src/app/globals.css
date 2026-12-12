@@ -172,6 +172,38 @@ code {
   border-bottom-color: var(--cobalt);
 }
 
+/* ---------- signed-in user (web login) ---------- */
+
+.signed-in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1);
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.signed-in strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.signed-in button {
+  font: inherit;
+  color: var(--ink-muted);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.signed-in button:hover {
+  color: var(--ink);
+}
+
 .status-strip {
   display: flex;
   flex-wrap: wrap;
