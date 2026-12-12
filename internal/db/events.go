@@ -145,15 +145,12 @@ type ChangeQuery struct {
 	Kinds []string
 	// Limit caps the events returned; it must be positive.
 	Limit int
+	// Offset skips that many of the newest matching events.
+	Offset int
 }
 
-// ListChanges returns the events matching q, newest first, and whether more matched than
-// q.Limit.
-func (d *DB) ListChanges(ctx context.Context, q ChangeQuery) (model.ChangesResult, error) {
-	res := model.ChangesResult{Changes: []model.ChangeEvent{}}
-	if q.Limit <= 0 {
-		return res, errors.New("list changes: limit must be positive")
-	}
+// where is the WHERE clause of q's filters (empty, or with a leading space) and its arguments.
+func (q *ChangeQuery) where() (string, []any) {
 	var where []string
 	var args []any
 	if !q.Since.IsZero() {
@@ -174,16 +171,37 @@ func (d *DB) ListChanges(ctx context.Context, q ChangeQuery) (model.ChangesResul
 			args = append(args, k)
 		}
 	}
+	if len(where) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(where, " AND "), args
+}
+
+// CountChanges returns how many events match q's filters, whatever its Limit and Offset.
+func (d *DB) CountChanges(ctx context.Context, q ChangeQuery) (int, error) {
+	where, args := q.where()
+	var n int
+	if err := d.sql.QueryRowContext(ctx, "SELECT count(*) FROM endpoint_events ev"+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count changes: %w", err)
+	}
+	return n, nil
+}
+
+// ListChanges returns the events matching q, newest first, and whether more matched than
+// q.Limit.
+func (d *DB) ListChanges(ctx context.Context, q ChangeQuery) (model.ChangesResult, error) {
+	res := model.ChangesResult{Changes: []model.ChangeEvent{}}
+	if q.Limit <= 0 {
+		return res, errors.New("list changes: limit must be positive")
+	}
+	where, args := q.where()
 	query := `SELECT ev.id, ev.at, ev.kind, ev.source, ev.endpoint_key, ev.endpoint_id, e.address, e.cluster, e.namespace,
         ev.sync_run_id, ev.commit_sha, ev.scan_id, ev.source_ref, ev.container, ev.component, ev.summary,
         ev.changes_json, ev.changes_omitted, ev.repo, sr.url
       FROM endpoint_events ev LEFT JOIN endpoints e ON e.id = ev.endpoint_id
         LEFT JOIN sync_run_repos sr ON sr.sync_run_id = ev.sync_run_id AND sr.name = ev.repo`
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
-	}
-	query += " ORDER BY ev.at DESC, ev.id DESC LIMIT ?"
-	args = append(args, q.Limit+1)
+	query += where + " ORDER BY ev.at DESC, ev.id DESC LIMIT ? OFFSET ?"
+	args = append(args, q.Limit+1, max(q.Offset, 0))
 	err := scanAll(ctx, d.sql, query, args, func(s scanner) error {
 		var (
 			ev                                                 model.ChangeEvent

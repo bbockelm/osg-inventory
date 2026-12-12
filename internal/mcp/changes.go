@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,16 +15,12 @@ import (
 	"github.com/djw8605/osg-inventory/internal/model"
 )
 
-// Event limits of recent_changes.
-const (
-	DefaultChangesLimit = 50
-	MaxChangesLimit     = 500
-)
+// DefaultChangesLimit is how many events recent_changes lists by default.
+const DefaultChangesLimit = 50
 
 const timeBoundHelp = "An RFC 3339 time, a date (2026-12-01) or a duration back from now (24h, 7d)."
 
 func addChangeTools(s *sdk.Server, t *tools) {
-	minLimit, maxLimit := 1.0, float64(MaxChangesLimit)
 	kinds := strings.Join([]string{
 		model.EventAdded, model.EventRemoved, model.EventRevived, model.EventChanged, model.EventFirstScan,
 		model.EventComponentAdded, model.EventComponentRemoved, model.EventVersionChanged, model.EventCheckChanged,
@@ -40,7 +37,9 @@ func addChangeTools(s *sdk.Server, t *tools) {
 			"Topology and observations) get the same kinds with source external (commit = the Topology commit), and " +
 			"scan events when the versions they advertise change. Live checks record check_changed (status and findings " +
 			"before/after) and the end-of-life evaluation eol_changed (status per item); a first check or evaluation " +
-			"records nothing. Filter by time, endpoint key (from search_inventory) and kind.",
+			"records nothing. Filter by time, endpoint key (from search_inventory) and kind." + pagingHelp +
+			" The result's until is the bound its pages share: pass it with nextOffset, so that events recorded " +
+			"meanwhile do not shift the pages.",
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
 			Properties: map[string]*jsonschema.Schema{
@@ -51,12 +50,10 @@ func addChangeTools(s *sdk.Server, t *tools) {
 					Type: "array", Items: &jsonschema.Schema{Type: "string"},
 					Description: "Event kinds to include (" + kinds + "); all when empty.",
 				},
-				"limit": {
-					Type: "integer", Minimum: &minLimit, Maximum: &maxLimit,
-					Description: fmt.Sprintf("Events to return (default %d, max %d).", DefaultChangesLimit, MaxChangesLimit),
-				},
+				"limit":  limitSchema("Events to return", DefaultChangesLimit),
+				"offset": offsetSchema(),
 			},
-			PropertyOrder: []string{"since", "until", "endpoint", "kinds", "limit"},
+			PropertyOrder: []string{"since", "until", "endpoint", "kinds", "limit", "offset"},
 		},
 		Annotations: readOnly(),
 	}, t.recentChanges)
@@ -68,16 +65,20 @@ type changesInput struct {
 	Endpoint string   `json:"endpoint,omitempty"`
 	Kinds    []string `json:"kinds,omitempty"`
 	Limit    *int     `json:"limit,omitempty"`
+	Offset   int      `json:"offset,omitempty"`
 }
 
 type changesOutput struct {
-	model.ChangesResult
-	Note string `json:"note,omitzero"`
+	Changes []model.ChangeEvent `json:"changes"`
+	// Total is how many events match; Until the exclusive upper bound the pages share.
+	Total int    `json:"total"`
+	Until string `json:"until,omitzero"`
+	paging
 }
 
 func (t *tools) recentChanges(ctx context.Context, _ *sdk.CallToolRequest, in changesInput) (*sdk.CallToolResult, any, error) {
 	now := t.now()
-	q := db.ChangeQuery{EndpointKey: strings.TrimSpace(in.Endpoint), Kinds: in.Kinds, Limit: DefaultChangesLimit}
+	q := db.ChangeQuery{EndpointKey: strings.TrimSpace(in.Endpoint), Kinds: in.Kinds, Offset: in.Offset}
 	var err error
 	if q.Since, err = config.ParseTimeBound(in.Since, now); err != nil {
 		return nil, nil, errors.New("since: " + err.Error())
@@ -85,20 +86,38 @@ func (t *tools) recentChanges(ctx context.Context, _ *sdk.CallToolRequest, in ch
 	if q.Until, err = config.ParseTimeBound(in.Until, now); err != nil {
 		return nil, nil, errors.New("until: " + err.Error())
 	}
-	if in.Limit != nil {
-		q.Limit = *in.Limit
-	}
 	d, err := t.db(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
+	total, err := d.CountChanges(ctx, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := t.pager(in.Offset, in.Limit, DefaultChangesLimit, "events", "since, until, endpoint or kinds", list{"changes", total})
+	q.Limit = max(p.maxK(), 1)
 	res, err := d.ListChanges(ctx, q)
 	if err != nil {
 		return nil, nil, err
 	}
-	out := changesOutput{ChangesResult: res}
-	if res.Truncated {
-		out.Note = fmt.Sprintf("Cut at %d events; narrow since/until or raise limit (max %d).", q.Limit, MaxChangesLimit)
+	until := ""
+	switch {
+	case !q.Until.IsZero():
+		until = model.FormatTime(q.Until)
+	case in.Offset == 0:
+		// Newer events would shift the offsets: later pages keep to what this one saw.
+		newest := now
+		if len(res.Changes) > 0 {
+			if at, err := model.ParseTime(res.Changes[0].At); err == nil && at.After(newest) {
+				newest = at
+			}
+		}
+		until = model.FormatTime(newest.Add(time.Millisecond))
 	}
-	return text(out)
+	if until != "" {
+		p.next = func(next int) string { return fmt.Sprintf("offset=%d and until=%q", next, until) }
+	}
+	return p.fit(func(k int) any {
+		return changesOutput{Changes: res.Changes[:min(k, len(res.Changes))], Total: total, Until: until, paging: p.info(k)}
+	})
 }
