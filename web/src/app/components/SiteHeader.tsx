@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SignedIn } from "./SignedIn";
 
 const PAGES = [
   { href: "/", label: "Inventory" },
@@ -12,7 +13,7 @@ const PAGES = [
 
 export type PagePath = (typeof PAGES)[number]["href"];
 
-/** The brand and the links between the pages; current is the page it is on. */
+/** The brand, the links between the pages (current is the page it is on), and who is signed in. */
 export function SiteHeader({ current, brandHeading = false }: { current: PagePath; brandHeading?: boolean }) {
   const Brand = brandHeading ? "h1" : "p";
   return (
@@ -31,6 +32,7 @@ export function SiteHeader({ current, brandHeading = false }: { current: PagePat
           ))}
         </ul>
       </nav>
+      <SignedIn />
     </header>
   );
 }

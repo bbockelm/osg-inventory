@@ -229,6 +229,13 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p.beginUpstreamLogin(w, r, upstreamLogin{Kind: loginMCP, AuthorizeQuery: query})
+}
+
+// beginUpstreamLogin records a login of l's kind, bound to this browser, and sends the browser to the
+// upstream provider to sign in.
+func (p *Provider) beginUpstreamLogin(w http.ResponseWriter, r *http.Request, l upstreamLogin) {
+	ctx := r.Context()
 	prov, _, err := p.up.get(ctx)
 	if err != nil {
 		p.log.Error("auth_upstream_discovery_failed", "error", err.Error())
@@ -239,9 +246,8 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	binding := p.ensureBinding(w, r)
 	state, nonce, verifier := randomToken(32), randomToken(32), xoauth2.GenerateVerifier()
-	if err := p.store.createUpstreamLogin(ctx, state, upstreamLogin{
-		BindingHash: p.bindingHash(binding), Nonce: nonce, PKCEVerifier: verifier, AuthorizeQuery: query,
-	}, loginTTL); err != nil {
+	l.BindingHash, l.Nonce, l.PKCEVerifier = p.bindingHash(binding), nonce, verifier
+	if err := p.store.createUpstreamLogin(ctx, state, l, loginTTL); err != nil {
 		if errors.Is(err, errStoreFull) {
 			p.log.Warn("auth_pending_logins_full")
 			p.renderMessage(w, http.StatusServiceUnavailable, messagePage{Title: "Busy", Message: "Too many sign-ins are in progress. Try again in a few minutes."})
@@ -360,6 +366,23 @@ func (p *Provider) boundToBrowser(r *http.Request, want string) bool {
 
 // ---- upstream callback ----
 
+// callbackText is the wording of the callback's pages for one kind of login.
+type callbackText struct {
+	// restart tells the user how to try again.
+	restart string
+	// what names what the user was signing in to.
+	what string
+}
+
+var callbackTexts = map[string]callbackText{
+	loginMCP: {restart: "Start again from your MCP client.", what: "the OSG Inventory's MCP endpoint"},
+	loginWeb: {restart: "Sign in again.", what: "the OSG Inventory"},
+}
+
+// handleCallback is where the upstream provider returns the browser. It finishes the login that state
+// names, whichever kind it is: an MCP authorization continues to the consent page, a web login starts a
+// web session. The kind is the one recorded when the login started; nothing in the callback request
+// chooses it.
 func (p *Provider) handleCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pageHeaders(w)
@@ -376,16 +399,27 @@ func (p *Provider) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		p.renderMessage(w, http.StatusBadRequest, messagePage{Title: "Sign-in failed", Message: "This sign-in has expired or was already used. Start again from your MCP client."})
+		page := messagePage{Title: "Sign-in failed", Message: "This sign-in has expired or was already used. Start again from your MCP client."}
+		if p.cfg.WebLogin {
+			page.Link, page.LinkText = webLoginPath, "Sign in to the OSG Inventory"
+		}
+		p.renderMessage(w, http.StatusBadRequest, page)
+		return
+	}
+	text, known := callbackTexts[l.Kind]
+	// A login carries exactly what its kind needs: an authorization request for MCP, none for the web.
+	if !known || (l.Kind == loginMCP) != (l.AuthorizeQuery != "") || (l.Kind == loginWeb && !p.cfg.WebLogin) {
+		p.log.Warn("auth_callback_bad_login", "kind", l.Kind)
+		p.renderMessage(w, http.StatusBadRequest, messagePage{Title: "Sign-in failed", Message: "This sign-in cannot be completed. Start again."})
 		return
 	}
 	if !p.boundToBrowser(r, l.BindingHash) {
-		p.log.Warn("auth_callback_wrong_browser")
-		p.renderMessage(w, http.StatusBadRequest, messagePage{Title: "Sign-in failed", Message: "This sign-in was not started in this browser. Start again from your MCP client."})
+		p.log.Warn("auth_callback_wrong_browser", "kind", l.Kind)
+		p.renderMessage(w, http.StatusBadRequest, messagePage{Title: "Sign-in failed", Message: "This sign-in was not started in this browser. " + text.restart})
 		return
 	}
 	if e := qv.Get("error"); e != "" {
-		p.log.Info("auth_upstream_refused", "error", e, "description", qv.Get("error_description"))
+		p.log.Info("auth_upstream_refused", "kind", l.Kind, "error", e, "description", qv.Get("error_description"))
 		p.renderMessage(w, http.StatusForbidden, messagePage{
 			Title: "Sign-in failed", Message: "The identity provider did not complete the sign-in (" + e + ").",
 			Detail: qv.Get("error_description"),
@@ -394,26 +428,30 @@ func (p *Provider) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := p.up.login(ctx, qv.Get("code"), l)
 	if err != nil {
-		p.log.Warn("auth_upstream_login_failed", "error", err.Error())
-		p.renderMessage(w, http.StatusBadGateway, messagePage{Title: "Sign-in failed", Message: "The sign-in with the identity provider could not be verified. Start again from your MCP client."})
+		p.log.Warn("auth_upstream_login_failed", "kind", l.Kind, "error", err.Error())
+		p.renderMessage(w, http.StatusBadGateway, messagePage{Title: "Sign-in failed", Message: "The sign-in with the identity provider could not be verified. " + text.restart})
 		return
 	}
 	if !p.idpAllowed(id.IDP) {
-		p.log.Info("auth_login_denied_idp", "subject", id.Subject, "username", id.Username, "idp", id.IDP)
+		p.log.Info("auth_login_denied_idp", "kind", l.Kind, "subject", id.Subject, "username", id.Username, "idp", id.IDP)
 		p.renderMessage(w, http.StatusForbidden, messagePage{
 			Title:   "Access denied",
-			Message: "You signed in as " + id.Username + " through an identity provider that may not be used for the OSG Inventory's MCP endpoint.",
+			Message: "You signed in as " + id.Username + " through an identity provider that may not be used for " + text.what + ".",
 			Detail:  "Sign in again and choose your home institution's identity provider.",
 		})
 		return
 	}
 	if !p.groupsAllowed(id.Groups) {
-		p.log.Info("auth_login_denied_groups", "subject", id.Subject, "username", id.Username, "groups", id.Groups)
+		p.log.Info("auth_login_denied_groups", "kind", l.Kind, "subject", id.Subject, "username", id.Username, "groups", id.Groups)
 		p.renderMessage(w, http.StatusForbidden, messagePage{
 			Title:   "Access denied",
-			Message: "You signed in as " + id.Username + ", but your account is not in a group that may use the OSG Inventory's MCP endpoint.",
+			Message: "You signed in as " + id.Username + ", but your account is not in a group that may use " + text.what + ".",
 			Detail:  "If you need access, ask the OSG Inventory administrators to add you to an authorized group.",
 		})
+		return
+	}
+	if l.Kind == loginWeb {
+		p.startWebSession(w, r, id, l.Next)
 		return
 	}
 	// Re-check the client before asking the user about it.

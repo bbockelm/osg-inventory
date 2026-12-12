@@ -1,6 +1,7 @@
 // Package server is the inventory's HTTP server: the JSON API the web UI reads, the CSV/JSON
 // download, the web UI's static export, a health endpoint, and MCP over streamable HTTP behind an
-// authenticator. It only ever reads the database.
+// authenticator. With a Login, every request needs a signed-in web session except a short list of
+// public paths. It only ever reads the database.
 package server
 
 import (
@@ -35,6 +36,9 @@ type Options struct {
 	MCP http.Handler
 	// Auth guards /mcp and registers its own routes.
 	Auth Authenticator
+	// Login, when set, requires a signed-in web session for every request except /healthz, /mcp and
+	// Login.PublicPaths. Nil serves the UI and API to anyone who can reach the server.
+	Login Login
 	// Logger receives access logs (at debug) and errors; slog.Default when nil.
 	Logger *slog.Logger
 	// Now is the clock for the scan queue counts; time.Now when nil.
@@ -49,6 +53,10 @@ type Server struct {
 	handler http.Handler
 	// mcpServed is true when /mcp is mounted.
 	mcpServed bool
+	// loginRequired is true when every request outside the public paths needs a web session.
+	loginRequired bool
+	// routes are the patterns the server registered itself (not the authenticator's), for tests.
+	routes []string
 }
 
 // New builds a Server.
@@ -61,37 +69,50 @@ func New(o Options) *Server {
 		s.now = time.Now
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/api/inventory", getOnly(s.inventory))
-	mux.Handle("/api/status", getOnly(s.status))
-	mux.Handle("/api/changes", getOnly(s.changes))
+	s.handle(mux, "/api/inventory", getOnly(s.inventory))
+	s.handle(mux, "/api/status", getOnly(s.status))
+	s.handle(mux, "/api/changes", getOnly(s.changes))
 	s.registerTopology(mux)
-	mux.Handle("/api/observations", getOnly(s.observations))
-	mux.Handle("/api/checks", getOnly(s.checks))
-	mux.Handle("/api/eol", getOnly(s.eolReport))
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	s.handle(mux, "/api/observations", getOnly(s.observations))
+	s.handle(mux, "/api/checks", getOnly(s.checks))
+	s.handle(mux, "/api/eol", getOnly(s.eolReport))
+	s.handle(mux, "/api/whoami", getOnly(s.whoami))
+	s.handle(mux, "/api/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
-	})
-	mux.Handle("/export", getOnly(s.export))
-	mux.Handle("/healthz", getOnly(s.healthz))
+	}))
+	s.handle(mux, "/export", getOnly(s.export))
+	s.handle(mux, "/healthz", getOnly(s.healthz))
 	if o.Auth != nil {
 		o.Auth.Register(mux)
 	}
 	switch {
 	case o.MCP != nil && o.Auth != nil:
 		// An exact path: the authenticator owns /mcp/oauth2/.
-		mux.Handle("/mcp", o.Auth.Protect(o.MCP))
+		s.handle(mux, "/mcp", o.Auth.Protect(o.MCP))
 		s.mcpServed = true
 	default:
 		if o.MCP != nil {
 			s.log.Warn("mcp over http disabled: no authenticator configured")
 		}
-		mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		s.handle(mux, "/mcp", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "MCP over HTTP is not enabled on this server")
-		})
+		}))
 	}
-	mux.Handle("/", newStaticHandler(o.Web, s.log))
-	s.handler = s.accessLog(securityHeaders(mux))
+	s.handle(mux, "/", newStaticHandler(o.Web, s.log))
+	var h http.Handler = mux
+	if o.Login != nil {
+		// Around the whole mux, so a route added later is protected without being listed anywhere.
+		h = s.requireLogin(mux, o.Login)
+		s.loginRequired = true
+	}
+	s.handler = s.accessLog(securityHeaders(h))
 	return s
+}
+
+// handle registers h at pattern on mux and records the pattern.
+func (s *Server) handle(mux *http.ServeMux, pattern string, h http.Handler) {
+	mux.Handle(pattern, h)
+	s.routes = append(s.routes, pattern)
 }
 
 // getOnly answers methods other than GET and HEAD with 405.
@@ -136,7 +157,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
-	s.log.Info("http listening", "addr", ln.Addr().String(), "mcp", s.mcpServed)
+	s.log.Info("http listening", "addr", ln.Addr().String(), "mcp", s.mcpServed, "web_login", s.loginRequired)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	select {

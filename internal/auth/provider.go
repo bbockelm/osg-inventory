@@ -35,6 +35,8 @@ const (
 	wellKnownPRM         = "/.well-known/oauth-protected-resource"
 	wellKnownPRMResource = wellKnownPRM + mcpPath
 	wellKnownAS          = "/.well-known/oauth-authorization-server"
+	webLoginPath         = "/auth/login"
+	webLogoutPath        = "/auth/logout"
 
 	// defaultConsentDelay defeats double-click hijacking: an approval arriving sooner after the consent
 	// page was first shown is refused and the page shown again.
@@ -134,7 +136,11 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 		authorizeLimit: newLimiter(authorizeRequestsPerMinute/60.0, authorizeRequestBurst),
 		up:             newUpstream(cfg),
 	}
-	p.store = &store{db: db, clientScopes: requestableScopes(), resource: cfg.resource(), now: time.Now}
+	now := cfg.now
+	if now == nil {
+		now = time.Now
+	}
+	p.store = &store{db: db, clientScopes: requestableScopes(), resource: cfg.resource(), now: now}
 
 	ocfg := &oauth2.Config{
 		AccessTokenLifespan:   cfg.AccessTokenLifetime,
@@ -277,9 +283,15 @@ func (p *Provider) sweepLoop(ctx context.Context) {
 	}
 }
 
-// Register adds the authorization server and metadata endpoints to mux. The /mcp endpoint itself is the
-// caller's: wrap it with Protect.
-func (p *Provider) Register(mux *http.ServeMux) {
+// route is one endpoint Register adds. Each does its own checks: none needs a web session.
+type route struct {
+	pattern string
+	handler http.HandlerFunc
+}
+
+// routes are the endpoints this package serves: the authorization server, its metadata, and, with web
+// login on, the web sign-in and sign-out.
+func (p *Provider) routes() []route {
 	cors := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			// No credentials are involved (no cookies), so any origin may read these: browser-based MCP
@@ -295,25 +307,40 @@ func (p *Provider) Register(mux *http.ServeMux) {
 		w.Header().Set("Access-Control-Max-Age", "86400")
 		w.WriteHeader(http.StatusNoContent)
 	}
+	var rs []route
+	add := func(pattern string, h http.HandlerFunc) { rs = append(rs, route{pattern: pattern, handler: h}) }
 	for _, path := range []string{wellKnownPRM, wellKnownPRMResource} {
-		mux.HandleFunc("GET "+path, cors(p.handleProtectedResourceMetadata))
-		mux.HandleFunc("OPTIONS "+path, preflight)
+		add("GET "+path, cors(p.handleProtectedResourceMetadata))
+		add("OPTIONS "+path, preflight)
 	}
-	mux.HandleFunc("GET "+wellKnownAS, cors(p.handleAuthorizationServerMetadata))
-	mux.HandleFunc("OPTIONS "+wellKnownAS, preflight)
-	for path, h := range map[string]http.HandlerFunc{
-		tokenPath:    p.handleToken,
-		registerPath: p.handleRegister,
-		revokePath:   p.handleRevoke,
-	} {
-		mux.HandleFunc("POST "+path, cors(h))
-		mux.HandleFunc("OPTIONS "+path, preflight)
+	add("GET "+wellKnownAS, cors(p.handleAuthorizationServerMetadata))
+	add("OPTIONS "+wellKnownAS, preflight)
+	for _, e := range []struct {
+		path string
+		h    http.HandlerFunc
+	}{{tokenPath, p.handleToken}, {registerPath, p.handleRegister}, {revokePath, p.handleRevoke}} {
+		add("POST "+e.path, cors(e.h))
+		add("OPTIONS "+e.path, preflight)
 	}
-	mux.HandleFunc("GET "+authorizePath, p.handleAuthorize)
-	mux.HandleFunc("POST "+authorizePath, p.handleAuthorize)
-	mux.HandleFunc("GET "+callbackPath, p.handleCallback)
-	mux.HandleFunc("GET "+consentPath, p.handleConsent)
-	mux.HandleFunc("POST "+consentPath, p.handleConsent)
+	add("GET "+authorizePath, p.handleAuthorize)
+	add("POST "+authorizePath, p.handleAuthorize)
+	add("GET "+callbackPath, p.handleCallback)
+	add("GET "+consentPath, p.handleConsent)
+	add("POST "+consentPath, p.handleConsent)
+	if p.cfg.WebLogin {
+		add("GET "+webLoginPath, p.handleWebLogin)
+		// Every method, so that a GET is refused here rather than served by the UI's catch-all.
+		add(webLogoutPath, p.handleWebLogout)
+	}
+	return rs
+}
+
+// Register adds the authorization server and metadata endpoints to mux, and with web login on, the web
+// sign-in and sign-out. The /mcp endpoint itself is the caller's: wrap it with Protect.
+func (p *Provider) Register(mux *http.ServeMux) {
+	for _, rt := range p.routes() {
+		mux.HandleFunc(rt.pattern, rt.handler)
+	}
 }
 
 // handleProtectedResourceMetadata serves RFC 9728 metadata for the /mcp resource, at both the bare

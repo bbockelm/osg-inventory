@@ -21,9 +21,9 @@ internal/search/     the query language (`tomcat<9.0.90`) and filtering
 internal/versions/   version parsing and comparison
 internal/export/     CSV/JSON export
 internal/model/      shared types; JSON shapes the UI and MCP tools consume
-internal/server/     HTTP: JSON API, export, static UI (webui/), /healthz, /mcp
+internal/server/     HTTP: JSON API, export, static UI (webui/), /healthz, /mcp, the web login gate
 internal/mcp/        MCP tools, stdio and streamable HTTP
-internal/auth/       OAuth 2.1 authorization server for /mcp, CILogon login (see doc.go)
+internal/auth/       OAuth 2.1 authorization server for /mcp, CILogon login, web sessions (see doc.go)
 testdata/            fixtures (a GitOps repo, charts, inventory.yaml)
 docs/                design history
 ```
@@ -38,4 +38,5 @@ docs/                design history
 - API and export JSON field names are camelCase and part of the UI's contract.
 - No fork/exec where a Go library does the job. Errors wrap with `%w`; context on every I/O path.
 - The inventory lists software versions of internet-facing services: never weaken the access
-  checks (oauth2-proxy groups, `OIDC_ALLOWED_GROUPS`, the anchored `skip_auth_routes`).
+  checks (oauth2-proxy groups, `OIDC_ALLOWED_GROUPS`, the anchored `skip_auth_routes`, the web
+  login gate's exact list of public paths in `internal/server/login.go`).

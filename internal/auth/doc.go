@@ -5,6 +5,9 @@
 // metadata, RFC 6750 bearer tokens). Users sign in at an upstream OpenID provider, CILogon by default, and
 // must belong to one of the configured groups: signing in is not enough on its own.
 //
+// With web login on (WEB_LOGIN, the default), the package also signs browser users in to the web UI and
+// API, through the same upstream client and callback.
+//
 // # Endpoints
 //
 // Register serves, on the inventory's origin:
@@ -18,6 +21,8 @@
 //	POST /mcp/oauth2/revoke                          token revocation
 //	GET  /mcp/oauth2/callback                        redirect URI registered at the upstream provider
 //	GET  /mcp/oauth2/consent                         consent page (POST records the decision)
+//	GET  /auth/login?next=/path                      web login: signs the browser in, then returns to next
+//	POST /auth/logout                                web logout
 //
 // Protect wraps the /mcp handler. A request needs an access token issued for PUBLIC_URL+"/mcp" with the
 // inventory:read scope, for a user whose groups are still allowed; otherwise it gets 401 (403 for a
@@ -26,6 +31,24 @@
 // Dynamic registration is open but bounded: per-address rate limits, a global cap on registered clients
 // that never obtained a token, and a JSON body of known fields only. Unlike RFC 7591, whose default is
 // client_secret_basic, a registration that names no token_endpoint_auth_method gets a public client.
+//
+// # Web login
+//
+// /auth/login starts an upstream login of the web kind; /mcp/oauth2/authorize starts one of the MCP kind.
+// Both go through the one callback, PUBLIC_URL/mcp/oauth2/callback, with the same state, PKCE, nonce and
+// browser binding. The kind is stored with the pending login and decides what the callback does: an MCP
+// login continues to the consent page, a web login starts a session. The same access policy applies to
+// both; a user it refuses gets a 403 page and no session.
+//
+// A session has a new random 256-bit ID, sent in the __Host-osginv-session cookie (Secure, HttpOnly,
+// SameSite=Lax, Path=/) and stored only as its SHA-256 hash, with the user's identity and groups. It
+// ends AUTH_SESSION_TTL after sign-in, at sign-out, or when the access policy, checked on every request,
+// no longer admits the user. next must be a path on this site, else the login returns to /. Sign-out
+// accepts only a POST whose Origin is PUBLIC_URL (or, with no Origin, Sec-Fetch-Site: same-origin).
+//
+// Sessions and access tokens are separate: WebUser reads only the session cookie, Protect only the
+// Authorization header. The HTTP server (internal/server) requires a session for every request except
+// /healthz, /mcp and PublicPaths.
 //
 // # Scopes
 //
@@ -47,9 +70,9 @@
 //
 // # Access policy
 //
-// A user may authorize a client when one of their groups (OIDC_GROUPS_CLAIM) is in OIDC_ALLOWED_GROUPS and,
+// A user may sign in to the web UI or authorize a client when one of their groups (OIDC_GROUPS_CLAIM) is in OIDC_ALLOWED_GROUPS and,
 // when OIDC_ALLOWED_IDPS is set, they signed in through one of those identity providers. The policy is
-// checked again on every refresh and every request, so narrowing it ends existing grants. Use fully
+// checked again on every refresh and every request, so narrowing it ends existing grants and sessions. Use fully
 // qualified group names (COmanage's, e.g. "CO:COU:OSG-Staff:members:active"): CILogon passes through
 // isMemberOf values asserted by any identity provider, so a short name could be claimed by an institution
 // that happens to use it. OIDC_ALLOWED_IDPS closes that gap entirely.
@@ -66,7 +89,8 @@
 //	OIDC_CLIENT_SECRET       required, or OIDC_CLIENT_SECRET_FILE naming a file that holds it.
 //	OIDC_SCOPES              scopes requested upstream. Default "openid email org.cilogon.userinfo".
 //	                         Every scope must be approved for the client at the provider.
-//	OIDC_ALLOWED_GROUPS      required. Comma-separated groups; a user must be in at least one.
+//	OIDC_ALLOWED_GROUPS      required. Comma-separated groups; a user must be in at least one to use the
+//	                         MCP endpoint, and with web login on, the web UI and API.
 //	OIDC_GROUPS_CLAIM        claim holding the user's groups, read from the ID token and, when the ID
 //	                         token lacks it, from userinfo. Default "groups" (COmanage); CILogon's own
 //	                         "isMemberOf" works the same way.
@@ -74,7 +98,7 @@
 //	                         to email, then sub.
 //	OIDC_ALLOWED_IDPS        optional. Comma-separated identity provider identifiers, matched exactly
 //	                         against CILogon's "idp" claim. Unset allows any provider.
-//	AUTH_DB_PATH             SQLite file for clients, tokens, login state and sealed secrets. Default
+//	AUTH_DB_PATH             SQLite file for clients, tokens, login state, web sessions and sealed secrets. Default
 //	                         data/auth.db. It must not be the inventory database.
 //	AUTH_KEK_FILE            required. Comma-separated paths of key files, each holding exactly 32 bytes,
 //	                         raw or hex (openssl rand -hex 32). A missing file is an error and is never
@@ -90,6 +114,9 @@
 //	                         sign in again, however often it is refreshed: a user removed from a group
 //	                         upstream keeps access at most this long. Default 7d.
 //	AUTH_CODE_TTL            authorization code lifetime, at most 10m. Default 10m.
+//	WEB_LOGIN                true or false. Default true: the web UI and API require a web session.
+//	                         false leaves them to a proxy in front of the server.
+//	AUTH_SESSION_TTL         web session lifetime from sign-in. Default 24h.
 //
 // Durations take Go syntax (90m, 12h) or a number of days (30d).
 package auth

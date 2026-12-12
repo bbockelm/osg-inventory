@@ -49,6 +49,10 @@ spec:
             # of MCP clients' metadata documents, which networkpolicy.yaml already allows.
             # - name: PUBLIC_URL
             #   value: https://CHANGE-ME.osg-htc.org
+            # # PUBLIC_URL also turns on the inventory's own web login (README, "Web login"), a second
+            # # CILogon sign-in after oauth2-proxy's. false keeps the web UI behind oauth2-proxy alone.
+            # - name: WEB_LOGIN
+            #   value: "false"
             # # The CILogon client of oauth2-proxy, with PUBLIC_URL/mcp/oauth2/callback added to its
             # # redirect URLs.
             # - name: OIDC_CLIENT_ID

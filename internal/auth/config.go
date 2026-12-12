@@ -29,6 +29,8 @@ const (
 	// group upstream keeps MCP access at most this long after their last sign-in.
 	DefaultRefreshTokenLifetime = 7 * 24 * time.Hour
 	DefaultAuthCodeLifetime     = 10 * time.Minute
+	// DefaultSessionLifetime is how long a web sign-in lasts.
+	DefaultSessionLifetime = 24 * time.Hour
 )
 
 // Config is the authorization server's configuration. Build it with LoadConfig.
@@ -61,6 +63,11 @@ type Config struct {
 	RefreshTokenLifetime time.Duration
 	AuthCodeLifetime     time.Duration
 
+	// WebLogin turns on browser sign-in for the web UI and API (WEB_LOGIN, default true).
+	WebLogin bool
+	// SessionLifetime is how long a web session lasts from sign-in, however much it is used.
+	SessionLifetime time.Duration
+
 	// TrustedProxies are the networks whose X-Forwarded-For header is believed when rate limiting by
 	// client address. Empty means clients connect directly (AUTH_TRUSTED_PROXIES=none).
 	TrustedProxies []netip.Prefix
@@ -73,6 +80,8 @@ type Config struct {
 	// consentDelay is how long the consent page must have been shown before an approval is accepted.
 	// Zero means the default; negative disables the check. Tests only.
 	consentDelay time.Duration
+	// now is the store's clock; nil means time.Now. Tests only.
+	now func() time.Time
 }
 
 // privateNetworks is what AUTH_TRUSTED_PROXIES=private expands to: every address a reverse proxy inside
@@ -133,8 +142,13 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		errs = append(errs, errors.New("OIDC_SCOPES must include openid"))
 	}
 	if len(cfg.AllowedGroups) == 0 {
-		errs = append(errs, errors.New("OIDC_ALLOWED_GROUPS is required: a comma-separated list of groups allowed to use the MCP endpoint"))
+		errs = append(errs, errors.New("OIDC_ALLOWED_GROUPS is required: a comma-separated list of groups whose members may sign in to the web UI and the MCP endpoint"))
 	}
+	webLogin, err := parseWebLogin(getenv)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	cfg.WebLogin = webLogin
 
 	if paths := list("AUTH_KEK_FILE"); len(paths) == 0 {
 		errs = append(errs, errors.New("AUTH_KEK_FILE is required: one or more comma-separated files each holding a 32-byte key (raw or hex), e.g. made with `openssl rand -hex 32`"))
@@ -152,6 +166,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		{"AUTH_ACCESS_TOKEN_TTL", DefaultAccessTokenLifetime, &cfg.AccessTokenLifetime},
 		{"AUTH_REFRESH_TOKEN_TTL", DefaultRefreshTokenLifetime, &cfg.RefreshTokenLifetime},
 		{"AUTH_CODE_TTL", DefaultAuthCodeLifetime, &cfg.AuthCodeLifetime},
+		{"AUTH_SESSION_TTL", DefaultSessionLifetime, &cfg.SessionLifetime},
 	} {
 		*d.dst = d.def
 		if v := get(d.env, ""); v != "" {
@@ -180,6 +195,28 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("auth configuration: %w", err)
 	}
 	return cfg, nil
+}
+
+// parseWebLogin reads WEB_LOGIN: true when unset.
+func parseWebLogin(getenv func(string) string) (bool, error) {
+	v := strings.TrimSpace(getenv("WEB_LOGIN"))
+	if v == "" {
+		return true, nil
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("WEB_LOGIN: %q is not true or false", v)
+	}
+	return on, nil
+}
+
+// WebLoginRequested reports whether WEB_LOGIN is set to true. serve calls it when PUBLIC_URL is unset,
+// to refuse to start rather than serve the web UI without the sign-in it was asked for.
+func WebLoginRequested(getenv func(string) string) (bool, error) {
+	if strings.TrimSpace(getenv("WEB_LOGIN")) == "" {
+		return false, nil
+	}
+	return parseWebLogin(getenv)
 }
 
 // parseTrustedProxies reads AUTH_TRUSTED_PROXIES. It is required: behind a reverse proxy every request

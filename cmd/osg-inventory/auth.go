@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,22 +28,41 @@ func authEnabled(getenv func(string) string) bool {
 	return strings.TrimSpace(getenv("PUBLIC_URL")) != ""
 }
 
-// authenticatorFromEnv builds the MCP authorization server from the environment, or returns
-// nil (leaving /mcp off) when PUBLIC_URL is unset.
-func authenticatorFromEnv(ctx context.Context, log *slog.Logger) (server.Authenticator, func() error, error) {
-	if !authEnabled(os.Getenv) {
+// serveAuth is what serve runs for authentication: the MCP authorization server, the web login
+// (nil when the UI and API are left open), and the function that closes them.
+type serveAuth struct {
+	auth  server.Authenticator
+	login server.Login
+	close func() error
+}
+
+// authenticatorFromEnv builds the authorization server and web login from the environment. With
+// PUBLIC_URL unset both are off, and WEB_LOGIN=true is an error.
+func authenticatorFromEnv(ctx context.Context, getenv func(string) string, log *slog.Logger) (serveAuth, error) {
+	if !authEnabled(getenv) {
+		requested, err := auth.WebLoginRequested(getenv)
+		if err != nil {
+			return serveAuth{}, fmt.Errorf("auth config: %w", err)
+		}
+		if requested {
+			return serveAuth{}, errors.New("auth config: WEB_LOGIN=true needs PUBLIC_URL and the OIDC_* and AUTH_* settings")
+		}
 		log.Info("MCP over HTTP is off: PUBLIC_URL is not set")
-		return nil, nil, nil
+		return serveAuth{}, nil
 	}
-	cfg, err := auth.LoadConfig(os.Getenv)
+	cfg, err := auth.LoadConfig(getenv)
 	if err != nil {
-		return nil, nil, fmt.Errorf("auth config: %w", err)
+		return serveAuth{}, fmt.Errorf("auth config: %w", err)
 	}
 	p, err := auth.New(ctx, cfg, log)
 	if err != nil {
-		return nil, nil, fmt.Errorf("auth: %w", err)
+		return serveAuth{}, fmt.Errorf("auth: %w", err)
 	}
-	return p, p.Close, nil
+	sa := serveAuth{auth: p, close: p.Close}
+	if cfg.WebLogin {
+		sa.login = p
+	}
+	return sa, nil
 }
 
 func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) error {

@@ -21,12 +21,12 @@ const (
 
 // registerTopology adds the read API over the stored OSG Topology copy.
 func (s *Server) registerTopology(mux *http.ServeMux) {
-	mux.Handle("/api/topology/status", getOnly(s.topologyStatus))
-	mux.Handle("/api/topology/search", getOnly(s.topologySearch))
-	mux.Handle("/api/topology/resource", getOnly(s.topologyResource))
-	mux.Handle("/api/topology/services", getOnly(s.topologyServices))
-	mux.Handle("/api/topology/downtimes", getOnly(s.topologyDowntimes))
-	mux.Handle("/api/topology/links", getOnly(s.topologyLinks))
+	s.handle(mux, "/api/topology/status", getOnly(s.topologyStatus))
+	s.handle(mux, "/api/topology/search", getOnly(s.topologySearch))
+	s.handle(mux, "/api/topology/resource", getOnly(s.topologyResource))
+	s.handle(mux, "/api/topology/services", getOnly(s.topologyServices))
+	s.handle(mux, "/api/topology/downtimes", getOnly(s.topologyDowntimes))
+	s.handle(mux, "/api/topology/links", getOnly(s.topologyLinks))
 }
 
 var errBadParam = errors.New("bad parameter")

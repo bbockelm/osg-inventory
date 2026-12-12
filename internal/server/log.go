@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -38,7 +39,22 @@ func (r *recorder) Flush() {
 	_ = http.NewResponseController(r.ResponseWriter).Flush()
 }
 
-// accessLog logs every request at debug level.
+// logInfoKey carries a request's *logInfo, which handlers inside the access log fill in.
+type logInfoKey struct{}
+
+// logInfo is what the access log learns from the handlers: the signed-in user.
+type logInfo struct {
+	user string
+}
+
+// setLogUser records the signed-in user of r for the access log.
+func setLogUser(r *http.Request, user string) {
+	if info, ok := r.Context().Value(logInfoKey{}).(*logInfo); ok {
+		info.user = user
+	}
+}
+
+// accessLog logs every request at debug level, with the web session's user when there is one.
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.log.Enabled(r.Context(), slog.LevelDebug) {
@@ -47,12 +63,18 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		}
 		start := time.Now()
 		rec := &recorder{ResponseWriter: w}
-		next.ServeHTTP(rec, r)
+		info := &logInfo{}
+		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), logInfoKey{}, info)))
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}
-		s.log.DebugContext(r.Context(), "http request",
+		attrs := []any{
 			"method", r.Method, "path", r.URL.Path, "status", rec.status, "bytes", rec.bytes,
-			"duration_ms", time.Since(start).Milliseconds(), "remote", r.RemoteAddr)
+			"duration_ms", time.Since(start).Milliseconds(), "remote", r.RemoteAddr,
+		}
+		if info.user != "" {
+			attrs = append(attrs, "user", info.user)
+		}
+		s.log.DebugContext(r.Context(), "http request", attrs...)
 	})
 }
