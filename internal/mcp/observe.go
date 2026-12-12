@@ -3,7 +3,6 @@ package mcp
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -16,14 +15,13 @@ import (
 
 // Limits of service_versions.
 const (
-	DefaultObservationLimit = 100
-	MaxObservationLimit     = 1000
+	// DefaultObservationLimit is how many observations and census groups are listed by default.
+	DefaultObservationLimit = 50
 	// censusTop is how many values the kernel and site rollups list.
 	censusTop = 25
 )
 
 func addObserveTools(s *sdk.Server, t *tools) {
-	minLimit, maxLimit := 1.0, float64(MaxObservationLimit)
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "service_versions",
 		Title: "Versions advertised by external OSG services",
@@ -34,7 +32,8 @@ func addObserveTools(s *sdk.Server, t *tools) {
 			"(fqdn, port, service, os, software, attrs). The census aggregates the OSPool execute points by OS " +
 			"(OpSysAndVer, the OS jobs see, which is the pilot container's when there is one), HTCondor version, " +
 			"host kernel and site; groups are listed when query is set. sources gives each source's last poll, " +
-			"including errors (an anonymous query the collector refused shows up there).",
+			"including errors (an anonymous query the collector refused shows up there). versions and the census rollups " +
+			"cover every match; the observations and census groups lists are paged together." + pagingHelp,
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
 			Properties: map[string]*jsonschema.Schema{
@@ -44,12 +43,10 @@ func addObserveTools(s *sdk.Server, t *tools) {
 				"query":        str("Case-insensitive substring of FQDN, name or an attribute (site, resource, URL); also filters census groups."),
 				"includeStale": {Type: "boolean", Description: "Include services the latest successful poll no longer saw."},
 				"census":       {Type: "boolean", Description: "Include the OSPool execute-point census (default true)."},
-				"limit": {
-					Type: "integer", Minimum: &minLimit, Maximum: &maxLimit,
-					Description: fmt.Sprintf("Observations and census groups listed (default %d, max %d).", DefaultObservationLimit, MaxObservationLimit),
-				},
+				"limit":        limitSchema("Observations and census groups listed", DefaultObservationLimit),
+				"offset":       offsetSchema(),
 			},
-			PropertyOrder: []string{"software", "service", "source", "query", "includeStale", "census", "limit"},
+			PropertyOrder: []string{"software", "service", "source", "query", "includeStale", "census", "limit", "offset"},
 		},
 		Annotations: readOnly(),
 	}, t.serviceVersions)
@@ -63,6 +60,7 @@ type serviceVersionsInput struct {
 	IncludeStale bool   `json:"includeStale,omitempty"`
 	Census       *bool  `json:"census,omitempty"`
 	Limit        *int   `json:"limit,omitempty"`
+	Offset       int    `json:"offset,omitempty"`
 }
 
 type versionCount struct {
@@ -99,8 +97,9 @@ type censusOutput struct {
 	ByCondorVersion []model.CensusCount `json:"byCondorVersion"`
 	ByKernel        []model.CensusCount `json:"byKernel"`
 	BySite          []model.CensusCount `json:"bySite"`
-	// Groups are the census groups matching query, when one is given.
+	// Groups are the census groups matching query, when one is given; GroupsTotal counts them.
 	Groups          []model.CensusGroup `json:"groups,omitempty"`
+	GroupsTotal     int                 `json:"groupsTotal,omitzero"`
 	GroupsTruncated bool                `json:"groupsTruncated,omitzero"`
 }
 
@@ -109,7 +108,7 @@ type serviceVersionsOutput struct {
 	Versions     []versionCount              `json:"versions"`
 	Observations observationGroup            `json:"observations"`
 	Census       *censusOutput               `json:"census,omitempty"`
-	Note         string                      `json:"note,omitzero"`
+	paging
 }
 
 func groupMatches(g *model.CensusGroup, q string) bool {
@@ -132,14 +131,7 @@ func (t *tools) serviceVersions(ctx context.Context, _ *sdk.CallToolRequest, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	limit := DefaultObservationLimit
-	if in.Limit != nil {
-		limit = *in.Limit
-	}
-	out := serviceVersionsOutput{Sources: res.Sources, Versions: []versionCount{}}
-	if len(res.Sources) == 0 {
-		out.Note = "No observations yet: the worker has not polled the external sources (or OBSERVE_SOURCES is none)."
-	}
+	versionCounts := []versionCount{}
 	counts := map[versionCount]int{}
 	for _, o := range res.Observations {
 		for _, sw := range o.Software {
@@ -150,44 +142,56 @@ func (t *tools) serviceVersions(ctx context.Context, _ *sdk.CallToolRequest, in 
 	}
 	for k, n := range counts {
 		k.Count = n
-		out.Versions = append(out.Versions, k)
+		versionCounts = append(versionCounts, k)
 	}
-	slices.SortFunc(out.Versions, func(a, b versionCount) int {
+	slices.SortFunc(versionCounts, func(a, b versionCount) int {
 		return cmp.Or(cmp.Compare(a.Software, b.Software), cmp.Compare(a.Service, b.Service), versions.Compare(b.Version, a.Version),
 			cmp.Compare(a.Version, b.Version))
 	})
-	n := min(limit, len(res.Observations))
-	out.Observations = observationGroup{Total: len(res.Observations), Truncated: len(res.Observations) > limit, Rows: make([]observedService, n)}
-	for i, o := range res.Observations[:n] {
+	rows := make([]observedService, len(res.Observations))
+	for i, o := range res.Observations {
 		sw := make([]string, len(o.Software))
 		for j, s := range o.Software {
 			sw[j] = s.Name + " " + s.Version
 		}
-		out.Observations.Rows[i] = observedService{
+		rows[i] = observedService{
 			Source: o.Source, FQDN: o.FQDN, Port: o.Port, Service: o.Service, Name: o.Name, OS: o.OS, Software: sw,
 			Attrs: o.Attrs, LastSeen: o.LastSeen, ChangedAt: o.ChangedAt, Current: o.Current,
 		}
 	}
-	if c := res.Census; c != nil && (in.Census == nil || *in.Census) {
-		co := &censusOutput{
-			PolledAt: c.PolledAt, Totals: c.Totals, ByOS: c.ByOS, ByCondorVersion: c.ByCondorVersion,
-			ByKernel: c.ByKernel[:min(censusTop, len(c.ByKernel))], BySite: c.BySite[:min(censusTop, len(c.BySite))],
-		}
-		if q := strings.ToLower(in.Query); q != "" {
-			for i := range c.Groups {
-				if groupMatches(&c.Groups[i], q) {
-					if len(co.Groups) == limit {
-						co.GroupsTruncated = true
-						break
-					}
-					co.Groups = append(co.Groups, c.Groups[i])
-				}
+	c := res.Census
+	if in.Census != nil && !*in.Census {
+		c = nil
+	}
+	var groups []model.CensusGroup
+	if q := strings.ToLower(in.Query); c != nil && q != "" {
+		for i := range c.Groups {
+			if groupMatches(&c.Groups[i], q) {
+				groups = append(groups, c.Groups[i])
 			}
 		}
-		out.Census = co
 	}
-	if out.Observations.Truncated || (out.Census != nil && out.Census.GroupsTruncated) {
-		out.Note = fmt.Sprintf("Lists are cut at %d; narrow the filters or raise limit (max %d).", limit, MaxObservationLimit)
-	}
-	return text(out)
+	p := t.pager(in.Offset, in.Limit, DefaultObservationLimit, "rows", "software, service, source or query",
+		list{"observations", len(rows)}, list{"census groups", len(groups)})
+	return p.fit(func(k int) any {
+		out := serviceVersionsOutput{
+			Sources: res.Sources, Versions: versionCounts,
+			Observations: observationGroup{Total: len(rows), Truncated: p.partial(len(rows), k), Rows: pageOf(p, rows, k)},
+			paging:       p.info(k),
+		}
+		if len(res.Sources) == 0 {
+			out.Note = "No observations yet: the worker has not polled the external sources (or OBSERVE_SOURCES is none)."
+		}
+		if c != nil {
+			out.Census = &censusOutput{
+				PolledAt: c.PolledAt, Totals: c.Totals, ByOS: c.ByOS, ByCondorVersion: c.ByCondorVersion,
+				ByKernel: c.ByKernel[:min(censusTop, len(c.ByKernel))], BySite: c.BySite[:min(censusTop, len(c.BySite))],
+			}
+			if len(groups) > 0 {
+				out.Census.Groups, out.Census.GroupsTotal = pageOf(p, groups, k), len(groups)
+				out.Census.GroupsTruncated = p.partial(len(groups), k)
+			}
+		}
+		return out
+	})
 }

@@ -7,13 +7,11 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/djw8605/osg-inventory/internal/eol"
+	"github.com/djw8605/osg-inventory/internal/model"
 )
 
-// Item limits of eol_report.
-const (
-	DefaultEOLLimit = 100
-	MaxEOLLimit     = 1000
-)
+// DefaultEOLLimit is how many items eol_report lists by default.
+const DefaultEOLLimit = 50
 
 const eolHelp = "Status is eol, approaching (within 180 days), supported, distro-supported (a distribution package the " +
 	"distribution still maintains with backports, whatever upstream's status) or unknown. Basis says which lifecycle applies: " +
@@ -28,10 +26,21 @@ type eolInput struct {
 	Endpoint string `json:"endpoint,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Limit    *int   `json:"limit,omitempty"`
+	Offset   int    `json:"offset,omitempty"`
+}
+
+// eolOutput is eol.Report with a page of its items.
+type eolOutput struct {
+	Catalog    eol.CatalogInfo       `json:"catalog"`
+	ComputedAt *string               `json:"computedAt"`
+	Counts     map[string]int        `json:"counts"`
+	Groups     []eol.Group           `json:"groups"`
+	Total      int                   `json:"total"`
+	Items      []model.EOLEvaluation `json:"items"`
+	paging
 }
 
 func addEOLTools(s *sdk.Server, t *tools) {
-	minLimit, maxLimit := 1.0, float64(MaxEOLLimit)
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "eol_report",
 		Title: "End-of-life report",
@@ -39,7 +48,7 @@ func addEOLTools(s *sdk.Server, t *tools) {
 			"including external endpoints (the OS an OSG service reports, e.g. AlmaLinux9, and the versions it advertises; " +
 			"htcondor, htcondor-ce and pelican have no endoflife.date lifecycle and stay unknown), " +
 			"with counts per status and groups per product release (how many endpoints run each). " + eolHelp +
-			" Items come eol first; reason explains each verdict.",
+			" Items come eol first; reason explains each verdict." + pagingHelp,
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
 			Properties: map[string]*jsonschema.Schema{
@@ -48,12 +57,10 @@ func addEOLTools(s *sdk.Server, t *tools) {
 				"kind":     str("os or component."),
 				"endpoint": str("Endpoint key (from search_inventory)."),
 				"name":     str("Component or OS name, e.g. nginx, openssl, AlmaLinux."),
-				"limit": {
-					Type: "integer", Minimum: &minLimit, Maximum: &maxLimit,
-					Description: "Items to return (default 100, max 1000); counts and groups cover all matches.",
-				},
+				"limit":    limitSchema("Items to return; counts and groups cover all matches", DefaultEOLLimit),
+				"offset":   offsetSchema(),
 			},
-			PropertyOrder: []string{"status", "basis", "kind", "endpoint", "name", "limit"},
+			PropertyOrder: []string{"status", "basis", "kind", "endpoint", "name", "limit", "offset"},
 		},
 		Annotations: readOnly(),
 	}, t.eolReport)
@@ -64,15 +71,15 @@ func (t *tools) eolReport(ctx context.Context, _ *sdk.CallToolRequest, in eolInp
 	if err != nil {
 		return nil, nil, err
 	}
-	limit := DefaultEOLLimit
-	if in.Limit != nil {
-		limit = *in.Limit
-	}
-	rep, err := eol.BuildReport(ctx, d, eol.Query{
-		Status: in.Status, Basis: in.Basis, Kind: in.Kind, Endpoint: in.Endpoint, Name: in.Name, Limit: limit,
-	})
+	rep, err := eol.BuildReport(ctx, d, eol.Query{Status: in.Status, Basis: in.Basis, Kind: in.Kind, Endpoint: in.Endpoint, Name: in.Name})
 	if err != nil {
 		return nil, nil, err
 	}
-	return text(rep)
+	p := t.pager(in.Offset, in.Limit, DefaultEOLLimit, "items", "status, basis, kind, endpoint or name", list{"items", rep.Total})
+	return p.fit(func(k int) any {
+		return eolOutput{
+			Catalog: rep.Catalog, ComputedAt: rep.ComputedAt, Counts: rep.Counts, Groups: rep.Groups, Total: rep.Total,
+			Items: pageOf(p, rep.Items, k), paging: p.info(k),
+		}
+	})
 }

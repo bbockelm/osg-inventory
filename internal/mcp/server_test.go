@@ -36,8 +36,14 @@ func fixed(d *db.DB) Source {
 
 func connect(t *testing.T, src Source) *client {
 	t.Helper()
+	return connectBudget(t, src, 0)
+}
+
+// connectBudget is connect with a result budget other than ResultBudget (when positive).
+func connectBudget(t *testing.T, src Source, budget int) *client {
+	t.Helper()
 	ctx := context.Background()
-	s := NewServer(src, Options{Version: "test", Now: func() time.Time { return dbtest.T0 }})
+	s := NewServer(src, Options{Version: "test", Now: func() time.Time { return dbtest.T0 }, budget: budget})
 	st, ct := sdk.NewInMemoryTransports()
 	ss, err := s.Connect(ctx, st, nil)
 	if err != nil {
@@ -195,7 +201,8 @@ func TestListTools(t *testing.T) {
 		"type":{"type":"string","description":"Endpoint type: http, tcp, loadbalancer or host (external endpoints are host)."},
 		"repo":{"type":"string","description":"Exact repository name, when the inventory has several GitOps repositories (see facets.repos)."},
 		"origin":{"type":"string","description":"gitops or external; empty lists both."},
-		"limit":{"type":"integer","minimum":1,"maximum":500,"description":"Rows per group (default 50, max 500)."}}}`))
+		"limit":{"type":"integer","minimum":1,"maximum":200,"description":"Rows per group (default 25, max 200)."},
+		"offset":{"type":"integer","minimum":0,"description":"Rows to skip: nextOffset of the previous page (default 0)."}}}`))
 	if init := c.session.InitializeResult(); !strings.Contains(init.Instructions, "Read-only") || init.ServerInfo.Name != "osg-inventory" {
 		t.Errorf("initialize: %+v", init)
 	}
@@ -252,8 +259,9 @@ func TestSearchListsFiltersAndLimits(t *testing.T) {
 
 	cut := c.call("search_inventory", map[string]any{"limit": 2}).body
 	eq(t, "cut", []any{get(t, cut, "endpoints", "total"), get(t, cut, "endpoints", "truncated"), len(get(t, cut, "endpoints", "rows").([]any))}, []any{5.0, true, 2})
-	if !strings.Contains(cut["note"].(string), "2 rows") {
-		t.Errorf("note %v", cut["note"])
+	if !strings.Contains(cut["note"].(string), "Returned 2 of the 5 matching endpoints") || !strings.Contains(cut["note"].(string), "offset=2") ||
+		cut["nextOffset"] != 2.0 || cut["truncated"] != true {
+		t.Errorf("cut: note %v, nextOffset %v", cut["note"], cut["nextOffset"])
 	}
 
 	eq(t, "cluster filter", rowKeys(t, get(t, c.call("search_inventory", map[string]any{"cluster": "edge"}).body, "endpoints", "rows")), []string{dbtest.KeyUnscanned})
@@ -270,13 +278,18 @@ func TestSearchUnidentified(t *testing.T) {
 
 func TestSearchBadLimit(t *testing.T) {
 	c := setup(t)
-	for _, limit := range []any{0, 501, 2.5, "3"} {
+	for _, limit := range []any{0, 201, 2.5, "3"} {
 		if r := c.call("search_inventory", map[string]any{"limit": limit}); !r.isError {
 			t.Errorf("limit %v accepted", limit)
 		}
 	}
-	if r := c.call("search_inventory", map[string]any{"limit": 500}); r.isError {
-		t.Errorf("limit 500 rejected: %s", r.text)
+	if r := c.call("search_inventory", map[string]any{"limit": 200}); r.isError {
+		t.Errorf("limit 200 rejected: %s", r.text)
+	}
+	for _, offset := range []any{-1, 1.5} {
+		if r := c.call("search_inventory", map[string]any{"offset": offset}); !r.isError {
+			t.Errorf("offset %v accepted", offset)
+		}
 	}
 }
 
@@ -559,14 +572,15 @@ func TestRecentChanges(t *testing.T) {
 	eq(t, "until", kinds(map[string]any{"until": "2026-11-18"}), []string{})
 
 	res := c.call("recent_changes", map[string]any{"limit": 2})
-	if get(t, res.body, "truncated") != true || !strings.Contains(get(t, res.body, "note").(string), "Cut at 2 events") {
+	if get(t, res.body, "truncated") != true || get(t, res.body, "total") != 9.0 ||
+		!strings.Contains(get(t, res.body, "note").(string), `offset=2 and until="2026-11-19T00:00:00.001Z"`) {
 		t.Errorf("truncated: %s", res.text)
 	}
 	first := get(t, res.body, "changes", 0).(map[string]any)
 	if first["kind"] != "first_scan" || first["source"] != "scan" || first["scanId"] == nil {
 		t.Errorf("first scan event: %v", first)
 	}
-	all := c.call("recent_changes", map[string]any{"limit": 500})
+	all := c.call("recent_changes", map[string]any{"limit": 200})
 	for _, secret := range []string{dbtest.SecretEnv, dbtest.SecretConfigMap, dbtest.SecretSpec} {
 		if strings.Contains(all.text, secret) {
 			t.Errorf("recent_changes shows %q", secret)

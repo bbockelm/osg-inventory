@@ -523,6 +523,12 @@ The inventory is also an MCP server with read-only tools:
   `topology_downtimes`, `topology_links` (which inventory endpoints Topology registers, and which
   it does not) and `topology_status`: the stored [OSG Topology](#osg-topology) copy.
 
+Every list result stays under about 40,000 characters of JSON. The list tools take `limit` (at
+most 200) and `offset`: a result that leaves rows out has `truncated`, `nextOffset` and a `note`
+saying how many matched; summary fields (counts, totals, facets) always cover every match.
+`exposure_checks` keeps of each check's result only what its findings rest on, unless called with
+`detail: true`.
+
 Tool results go to whichever model the MCP client uses, and the inventory is a list of
 internet-facing software versions, so pick the client accordingly.
 

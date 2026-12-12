@@ -382,13 +382,27 @@ func TestAppendEventAndListChanges(t *testing.T) {
 		{"endpoint", ChangeQuery{EndpointKey: "a"}, []string{"added a"}},
 		{"kinds", ChangeQuery{Kinds: []string{"tls_changed", "removed"}}, []string{"tls_changed collector.example.org:9619"}},
 		{"nothing", ChangeQuery{EndpointKey: "zzz"}, nil},
+		{"offset", ChangeQuery{Offset: 1}, []string{"added b", "added a"}},
+		{"offset past the end", ChangeQuery{Offset: 3}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := keys(tc.q); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %v want %v", got, tc.want)
 			}
+			// The count ignores limit and offset.
+			want := len(tc.want)
+			if tc.q.Offset > 0 {
+				want = 3
+			}
+			if n := must[int](t)(d.CountChanges(ctx, tc.q)); n != want {
+				t.Errorf("count %d, want %d", n, want)
+			}
 		})
+	}
+	if page := must[model.ChangesResult](t)(d.ListChanges(ctx, ChangeQuery{Limit: 1, Offset: 1})); !page.Truncated ||
+		len(page.Changes) != 1 || page.Changes[0].EndpointKey != "b" {
+		t.Errorf("limit 1 offset 1: %+v", page)
 	}
 	all := must[model.ChangesResult](t)(d.ListChanges(ctx, ChangeQuery{EndpointKey: "a", Limit: 5}))
 	if a := all.Changes[0]; a.Address != "https://a.example.org" || a.Cluster != "tiger" || a.EndpointID == nil || all.Truncated {

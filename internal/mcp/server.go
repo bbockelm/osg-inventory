@@ -25,10 +25,18 @@ import (
 	"github.com/djw8605/osg-inventory/internal/versions"
 )
 
-// Row limits of search_inventory.
+// Default row limits per list.
 const (
-	DefaultLimit = 50
-	MaxLimit     = 500
+	// DefaultLimit is search_inventory's rows per group.
+	DefaultLimit = 25
+	// DefaultVersionsLimit is software_versions' endpoints per list.
+	DefaultVersionsLimit = 50
+	// DefaultStatusLimit is inventory_status' rows per list.
+	DefaultStatusLimit = 50
+	// missingMax is how many render errors search_inventory lists, and missingMessageMax how
+	// much of each message.
+	missingMax        = 20
+	missingMessageMax = 200
 )
 
 // ErrNoData is the tool error while the inventory database does not exist yet.
@@ -47,6 +55,9 @@ type Options struct {
 	Now func() time.Time
 	// Logger receives the SDK's diagnostics; nil discards them.
 	Logger *slog.Logger
+
+	// budget replaces ResultBudget in tests.
+	budget int
 }
 
 const queryHelp = "Space-separated terms, all must match (AND). `name<op>version` filters software, op one of " +
@@ -90,15 +101,19 @@ func nonEmptyStr(description string) *jsonschema.Schema {
 }
 
 type tools struct {
-	src Source
-	now func() time.Time
+	src    Source
+	now    func() time.Time
+	budget int
 }
 
 // NewServer returns the MCP server over the database src gives.
 func NewServer(src Source, opts Options) *sdk.Server {
-	t := &tools{src: src, now: opts.Now}
+	t := &tools{src: src, now: opts.Now, budget: opts.budget}
 	if t.now == nil {
 		t.now = time.Now
+	}
+	if t.budget <= 0 {
+		t.budget = ResultBudget
 	}
 	version := opts.Version
 	if version == "" {
@@ -107,7 +122,6 @@ func NewServer(src Source, opts Options) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "osg-inventory", Version: version},
 		&sdk.ServerOptions{Instructions: Instructions, Logger: opts.Logger})
 
-	minLimit, maxLimit := 1.0, float64(MaxLimit)
 	sdk.AddTool(s, &sdk.Tool{
 		Name:  "search_inventory",
 		Title: "Search the inventory",
@@ -115,7 +129,9 @@ func NewServer(src Source, opts Options) *sdk.Server {
 			" With a software term, results split into confirmed (a trusted version satisfies it), versionUnknown " +
 			"(runs it, version missing or not trusted) and notChecked (never scanned, image or name mentions it); " +
 			"without one, all matching endpoints are listed. query.unidentified names software no scan has found. " +
-			"missingSources failed to render, so their endpoints are absent. " + unverifiedHelp,
+			"missingSources failed to render, so their endpoints are absent (the first 20, messages shortened; " +
+			"missingSourcesTotal counts them when there are more, and inventory_status lists them in full). " +
+			"Rows are ordered by key; the groups are paged together." + pagingHelp + " " + unverifiedHelp,
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
 			Properties: map[string]*jsonschema.Schema{
@@ -125,12 +141,10 @@ func NewServer(src Source, opts Options) *sdk.Server {
 				"type":      str("Endpoint type: http, tcp, loadbalancer or host (external endpoints are host)."),
 				"origin":    str("gitops or external; empty lists both."),
 				"repo":      str("Exact repository name, when the inventory has several GitOps repositories (see facets.repos)."),
-				"limit": {
-					Type: "integer", Minimum: &minLimit, Maximum: &maxLimit,
-					Description: fmt.Sprintf("Rows per group (default %d, max %d).", DefaultLimit, MaxLimit),
-				},
+				"limit":     limitSchema("Rows per group", DefaultLimit),
+				"offset":    offsetSchema(),
 			},
-			PropertyOrder: []string{"query", "cluster", "namespace", "type", "origin", "repo", "limit"},
+			PropertyOrder: []string{"query", "cluster", "namespace", "type", "origin", "repo", "limit", "offset"},
 		},
 		Annotations: readOnly(),
 	}, t.searchInventory)
@@ -157,11 +171,18 @@ func NewServer(src Source, opts Options) *sdk.Server {
 		Description: "Every version of one piece of software across the inventory (newest first) and the endpoints " +
 			"running each, plus endpoints running it with no version (versionUnknown) and unscanned endpoints " +
 			"whose image or name mentions it (notChecked). Each endpoint carries confidence and unverified, and its origin: " +
-			"external endpoints report the versions OSG services advertise (htcondor-ce, htcondor, pelican). " + unverifiedHelp,
+			"external endpoints report the versions OSG services advertise (htcondor-ce, htcondor, pelican). Every version " +
+			"is listed with its count; the endpoints of the versions (in version order, then by key), versionUnknown and " +
+			"notChecked are paged together, and counts has their totals." + pagingHelp + " " + unverifiedHelp,
 		InputSchema: &jsonschema.Schema{
-			Type:       "object",
-			Properties: map[string]*jsonschema.Schema{"name": nonEmptyStr("Software name as search_inventory uses it, e.g. tomcat, nginx, pelican.")},
-			Required:   []string{"name"},
+			Type: "object",
+			Properties: map[string]*jsonschema.Schema{
+				"name":   nonEmptyStr("Software name as search_inventory uses it, e.g. tomcat, nginx, pelican."),
+				"limit":  limitSchema("Endpoints per list", DefaultVersionsLimit),
+				"offset": offsetSchema(),
+			},
+			PropertyOrder: []string{"name", "limit", "offset"},
+			Required:      []string{"name"},
 		},
 		Annotations: readOnly(),
 	}, t.softwareVersions)
@@ -171,8 +192,15 @@ func NewServer(src Source, opts Options) *sdk.Server {
 		Title: "Inventory status",
 		Description: "Health of the inventory: coverage counts, the latest sync runs and sync error, entry points that " +
 			"failed, render errors (their endpoints are missing), failed scans, the scan queue, and why " +
-			"scanning is off if it is.",
-		InputSchema: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{}},
+			"scanning is off if it is. The failed roots, render errors and failed scans are paged together." + pagingHelp,
+		InputSchema: &jsonschema.Schema{
+			Type: "object",
+			Properties: map[string]*jsonschema.Schema{
+				"limit":  limitSchema("Rows per list", DefaultStatusLimit),
+				"offset": offsetSchema(),
+			},
+			PropertyOrder: []string{"limit", "offset"},
+		},
 		Annotations: readOnly(),
 	}, t.inventoryStatus)
 	addChangeTools(s, t)
@@ -202,13 +230,10 @@ func (t *tools) db(ctx context.Context) (*db.DB, error) {
 	return d, nil
 }
 
-// text is a tool result holding v as JSON.stringify would write it.
+// text is a tool result holding v as JSON.stringify would write it. List tools use
+// pager.fit instead, which keeps the result within ResultBudget.
 func text(v any) (*sdk.CallToolResult, any, error) {
-	b, err := model.MarshalJSON(v)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: string(b)}}}, nil, nil
+	return textOf(model.MarshalJSON(v))
 }
 
 type searchInput struct {
@@ -219,6 +244,7 @@ type searchInput struct {
 	Origin    string `json:"origin,omitempty"`
 	Repo      string `json:"repo,omitempty"`
 	Limit     *int   `json:"limit,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
 }
 
 type compactSoftware struct {
@@ -268,13 +294,34 @@ type group struct {
 	Rows      []compactRow `json:"rows"`
 }
 
-func makeGroup(rows []model.EndpointView, limit int, ctx export.Context) *group {
-	n := min(limit, len(rows))
-	g := &group{Total: len(rows), Truncated: len(rows) > limit, Rows: make([]compactRow, n)}
-	for i := range n {
-		g.Rows[i] = compact(&rows[i], ctx)
+// byKey orders endpoints by key, so that pages are stable.
+func byKey(rows []model.EndpointView) []model.EndpointView {
+	slices.SortStableFunc(rows, func(a, b model.EndpointView) int { return strings.Compare(a.Key, b.Key) })
+	return rows
+}
+
+// makeGroup is the page of k rows of a group.
+func makeGroup(p *pager, rows []model.EndpointView, k int, ctx export.Context) *group {
+	lo, hi := p.bounds(len(rows), k)
+	g := &group{Total: len(rows), Truncated: p.partial(len(rows), k), Rows: make([]compactRow, 0, hi-lo)}
+	for i := lo; i < hi; i++ {
+		g.Rows = append(g.Rows, compact(&rows[i], ctx))
 	}
 	return g
+}
+
+// briefMissing is the first missingMax render errors with their messages shortened: a broken
+// base can fail every root, a helm or kustomize message can be long, and inventory_status lists
+// them all in full.
+func briefMissing(errs []model.RenderError) []model.RenderError {
+	out := make([]model.RenderError, 0, min(len(errs), missingMax))
+	for _, e := range errs[:min(len(errs), missingMax)] {
+		if r := []rune(e.Message); len(r) > missingMessageMax {
+			e.Message = string(r[:missingMessageMax]) + "…"
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 type searchOutput struct {
@@ -284,9 +331,11 @@ type searchOutput struct {
 	Confirmed      *group                `json:"confirmed,omitempty"`
 	VersionUnknown *group                `json:"versionUnknown,omitempty"`
 	NotChecked     *group                `json:"notChecked,omitempty"`
-	Note           string                `json:"note,omitzero"`
 	MissingSources []model.RenderError   `json:"missingSources"`
-	Facets         model.Facets          `json:"facets"`
+	// MissingTotal counts the render errors when there are more than missingSources lists.
+	MissingTotal int          `json:"missingSourcesTotal,omitzero"`
+	Facets       model.Facets `json:"facets"`
+	paging
 }
 
 func (t *tools) searchInventory(ctx context.Context, _ *sdk.CallToolRequest, in searchInput) (*sdk.CallToolResult, any, error) {
@@ -304,25 +353,31 @@ func (t *tools) searchInventory(ctx context.Context, _ *sdk.CallToolRequest, in 
 	if ectx.TopologyRepoURL, ectx.TopologyCommit, err = d.TopologySource(ctx); err != nil {
 		return nil, nil, err
 	}
-	n := DefaultLimit
-	if in.Limit != nil {
-		n = *in.Limit
+	rows, unknown, unchecked := byKey(inv.Rows), byKey(inv.VersionUnknown), byKey(inv.NotChecked)
+	split := len(inv.Query.Components) > 0
+	lists := []list{{"endpoints", len(rows)}}
+	if split {
+		lists = []list{{"confirmed", len(rows)}, {"versionUnknown", len(unknown)}, {"notChecked", len(unchecked)}}
 	}
-	out := searchOutput{Coverage: inv.Header, Query: inv.Query, MissingSources: inv.Missing, Facets: inv.Facets}
-	var groups []*group
-	if len(inv.Query.Components) == 0 {
-		out.Endpoints = makeGroup(inv.Rows, n, ectx)
-		groups = []*group{out.Endpoints}
-	} else {
-		out.Confirmed = makeGroup(inv.Rows, n, ectx)
-		out.VersionUnknown = makeGroup(inv.VersionUnknown, n, ectx)
-		out.NotChecked = makeGroup(inv.NotChecked, n, ectx)
-		groups = []*group{out.Confirmed, out.VersionUnknown, out.NotChecked}
+	p := t.pager(in.Offset, in.Limit, DefaultLimit, "endpoints", "query, cluster, namespace, type, origin or repo", lists...)
+	missing, missingTotal := briefMissing(inv.Missing), 0
+	if len(inv.Missing) > len(missing) {
+		missingTotal = len(inv.Missing)
 	}
-	if slices.ContainsFunc(groups, func(g *group) bool { return g.Truncated }) {
-		out.Note = fmt.Sprintf("Groups are cut at %d rows; narrow the search or raise limit (max %d).", n, MaxLimit)
-	}
-	return text(out)
+	return p.fit(func(k int) any {
+		out := searchOutput{
+			Coverage: inv.Header, Query: inv.Query, MissingSources: missing, MissingTotal: missingTotal, Facets: inv.Facets,
+			paging: p.info(k),
+		}
+		if split {
+			out.Confirmed = makeGroup(p, rows, k, ectx)
+			out.VersionUnknown = makeGroup(p, unknown, k, ectx)
+			out.NotChecked = makeGroup(p, unchecked, k, ectx)
+		} else {
+			out.Endpoints = makeGroup(p, rows, k, ectx)
+		}
+		return out
+	})
 }
 
 type keyInput struct {
@@ -434,8 +489,10 @@ func (t *tools) getEndpoint(ctx context.Context, _ *sdk.CallToolRequest, in keyI
 	})
 }
 
-type nameInput struct {
-	Name string `json:"name"`
+type versionsInput struct {
+	Name   string `json:"name"`
+	Limit  *int   `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
 }
 
 // brief identifies an endpoint in software_versions.
@@ -474,19 +531,30 @@ type uncheckedEndpoint struct {
 	Image *string `json:"image"`
 }
 
+// versionGroup is one version: how many endpoint containers run it, and those on the page.
 type versionGroup struct {
 	Version   string              `json:"version"`
+	Count     int                 `json:"count"`
 	Endpoints []versionedEndpoint `json:"endpoints"`
+}
+
+// versionCounts are the totals of software_versions' three lists.
+type versionCounts struct {
+	Versioned      int `json:"versioned"`
+	VersionUnknown int `json:"versionUnknown"`
+	NotChecked     int `json:"notChecked"`
 }
 
 type versionsOutput struct {
 	Name           string              `json:"name"`
 	Identified     bool                `json:"identified"`
 	DisplayNames   []string            `json:"displayNames"`
+	Counts         versionCounts       `json:"counts"`
 	Versions       []versionGroup      `json:"versions"`
 	VersionUnknown []unknownEndpoint   `json:"versionUnknown"`
 	NotChecked     []uncheckedEndpoint `json:"notChecked"`
 	Similar        []string            `json:"similar,omitzero"`
+	paging
 }
 
 func sortedKeys(set map[string]bool) []string {
@@ -498,7 +566,7 @@ func sortedKeys(set map[string]bool) []string {
 	return out
 }
 
-func (t *tools) softwareVersions(ctx context.Context, _ *sdk.CallToolRequest, in nameInput) (*sdk.CallToolResult, any, error) {
+func (t *tools) softwareVersions(ctx context.Context, _ *sdk.CallToolRequest, in versionsInput) (*sdk.CallToolResult, any, error) {
 	d, err := t.db(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -507,9 +575,15 @@ func (t *tools) softwareVersions(ctx context.Context, _ *sdk.CallToolRequest, in
 	if err != nil {
 		return nil, nil, err
 	}
+	byKey(all)
 	want := strings.ToLower(jscompat.Trim(in.Name))
-	out := versionsOutput{Name: want, VersionUnknown: []unknownEndpoint{}, NotChecked: []uncheckedEndpoint{}, Versions: []versionGroup{}}
-	byVersion := map[string]int{} // version -> index in out.Versions, in first-seen order
+	out := versionsOutput{Name: want}
+	var (
+		groups    []versionGroup
+		unknown   = []unknownEndpoint{}
+		unchecked = []uncheckedEndpoint{}
+	)
+	byVersion := map[string]int{} // version -> index in groups, in first-seen order
 	displayNames := map[string]bool{}
 	for i := range all {
 		ep := &all[i]
@@ -521,7 +595,7 @@ func (t *tools) softwareVersions(ctx context.Context, _ *sdk.CallToolRequest, in
 					img := ep.PrimaryImage
 					u.Image = &img
 				}
-				out.NotChecked = append(out.NotChecked, u)
+				unchecked = append(unchecked, u)
 			}
 			continue
 		}
@@ -532,12 +606,12 @@ func (t *tools) softwareVersions(ctx context.Context, _ *sdk.CallToolRequest, in
 			}
 		}
 		if len(same) == 0 && search.Mentions(row, want) {
-			out.VersionUnknown = append(out.VersionUnknown, unknownEndpoint{brief: briefOf(ep), Reason: "not listed by the scan, but the image or name mentions it"})
+			unknown = append(unknown, unknownEndpoint{brief: briefOf(ep), Reason: "not listed by the scan, but the image or name mentions it"})
 		}
 		for _, c := range same {
 			displayNames[c.DisplayName] = true
 			if c.Version == nil {
-				out.VersionUnknown = append(out.VersionUnknown, unknownEndpoint{brief: briefOf(ep), Reason: "no version found (" + c.Container + ")"})
+				unknown = append(unknown, unknownEndpoint{brief: briefOf(ep), Reason: "no version found (" + c.Container + ")"})
 				continue
 			}
 			v := versionedEndpoint{
@@ -546,42 +620,68 @@ func (t *tools) softwareVersions(ctx context.Context, _ *sdk.CallToolRequest, in
 			}
 			j, ok := byVersion[*c.Version]
 			if !ok {
-				j = len(out.Versions)
+				j = len(groups)
 				byVersion[*c.Version] = j
-				out.Versions = append(out.Versions, versionGroup{Version: *c.Version})
+				groups = append(groups, versionGroup{Version: *c.Version})
 			}
-			out.Versions[j].Endpoints = append(out.Versions[j].Endpoints, v)
+			groups[j].Endpoints = append(groups[j].Endpoints, v)
 		}
 	}
-	slices.SortStableFunc(out.Versions, func(a, b versionGroup) int {
+	slices.SortStableFunc(groups, func(a, b versionGroup) int {
 		if c := versions.Compare(b.Version, a.Version); c != 0 {
 			return c
 		}
 		return jscompat.LocaleCompare(a.Version, b.Version)
 	})
+	// The versioned endpoints page as one list, version by version.
+	var versioned []versionedEndpoint
+	for i := range groups {
+		groups[i].Count = len(groups[i].Endpoints)
+		versioned = append(versioned, groups[i].Endpoints...)
+	}
+	out.Counts = versionCounts{Versioned: len(versioned), VersionUnknown: len(unknown), NotChecked: len(unchecked)}
 	out.DisplayNames = sortedKeys(displayNames)
 	out.Identified = len(displayNames) > 0
 	if !out.Identified {
-		similar := map[string]bool{}
-		for i := range all {
-			for _, c := range all[i].Components {
-				n := strings.ToLower(c.Name)
-				if strings.Contains(n, want) || strings.Contains(want, n) {
-					similar[c.Name] = true
-				}
+		out.Similar = similarNames(all, want)
+	}
+	p := t.pager(in.Offset, in.Limit, DefaultVersionsLimit, "endpoints", "", list{"versions", len(versioned)},
+		list{"versionUnknown", len(unknown)}, list{"notChecked", len(unchecked)})
+	return p.fit(func(k int) any {
+		page := out
+		page.Versions = make([]versionGroup, len(groups))
+		lo, hi := p.bounds(len(versioned), k)
+		start := 0
+		for i, g := range groups {
+			// The part of [lo, hi) within this group's [start, start+Count).
+			a, b := min(max(lo-start, 0), g.Count), min(max(hi-start, 0), g.Count)
+			page.Versions[i] = versionGroup{Version: g.Version, Count: g.Count, Endpoints: append([]versionedEndpoint{}, g.Endpoints[a:b]...)}
+			start += g.Count
+		}
+		page.VersionUnknown, page.NotChecked = pageOf(p, unknown, k), pageOf(p, unchecked, k)
+		page.paging = p.info(k)
+		return page
+	})
+}
+
+// similarNames are the component names that contain want or that want contains.
+func similarNames(all []model.EndpointView, want string) []string {
+	similar := map[string]bool{}
+	for i := range all {
+		for _, c := range all[i].Components {
+			n := strings.ToLower(c.Name)
+			if strings.Contains(n, want) || strings.Contains(want, n) {
+				similar[c.Name] = true
 			}
 		}
-		out.Similar = sortedKeys(similar)
-		if out.Similar == nil {
-			out.Similar = []string{}
-		}
 	}
-	return text(out)
+	return sortedKeys(similar)
 }
 
 type statusRoots struct {
-	OK     int                 `json:"ok"`
-	Failed []model.RootSummary `json:"failed"`
+	OK          int                 `json:"ok"`
+	FailedTotal int                 `json:"failedTotal"`
+	Failed      []model.RootSummary `json:"failed"`
 }
 
 type scanQueue struct {
@@ -589,19 +689,27 @@ type scanQueue struct {
 	Next []model.QueueEntry `json:"next"`
 }
 
-type statusOutput struct {
-	Coverage         model.InventoryHeader `json:"coverage"`
-	SyncRuns         []model.SyncRunView   `json:"syncRuns"`
-	LastSyncError    *string               `json:"lastSyncError"`
-	Roots            statusRoots           `json:"roots"`
-	RenderErrors     []model.RenderError   `json:"renderErrors"`
-	FailedScans      []model.FailedScan    `json:"failedScans"`
-	ScanQueue        scanQueue             `json:"scanQueue"`
-	ScanDisabled     *string               `json:"scanDisabled"`
-	RateLimitedUntil *string               `json:"rateLimitedUntil"`
+type statusInput struct {
+	Limit  *int `json:"limit,omitempty"`
+	Offset int  `json:"offset,omitempty"`
 }
 
-func (t *tools) inventoryStatus(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+type statusOutput struct {
+	Coverage          model.InventoryHeader `json:"coverage"`
+	SyncRuns          []model.SyncRunView   `json:"syncRuns"`
+	LastSyncError     *string               `json:"lastSyncError"`
+	Roots             statusRoots           `json:"roots"`
+	RenderErrorsTotal int                   `json:"renderErrorsTotal"`
+	RenderErrors      []model.RenderError   `json:"renderErrors"`
+	FailedScansTotal  int                   `json:"failedScansTotal"`
+	FailedScans       []model.FailedScan    `json:"failedScans"`
+	ScanQueue         scanQueue             `json:"scanQueue"`
+	ScanDisabled      *string               `json:"scanDisabled"`
+	RateLimitedUntil  *string               `json:"rateLimitedUntil"`
+	paging
+}
+
+func (t *tools) inventoryStatus(ctx context.Context, _ *sdk.CallToolRequest, in statusInput) (*sdk.CallToolResult, any, error) {
 	d, err := t.db(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -615,24 +723,39 @@ func (t *tools) inventoryStatus(ctx context.Context, _ *sdk.CallToolRequest, _ s
 	if err != nil {
 		return nil, nil, err
 	}
-	out := statusOutput{
-		Coverage:         inv.Header,
-		SyncRuns:         st.SyncRuns[:min(5, len(st.SyncRuns))],
-		LastSyncError:    st.LastSyncError,
-		Roots:            statusRoots{Failed: []model.RootSummary{}},
-		RenderErrors:     st.RenderErrors,
-		FailedScans:      st.FailedScans,
-		ScanQueue:        scanQueue{Due: inv.Header.Queued, Next: st.Queue},
-		ScanDisabled:     st.ScanDisabled,
-		RateLimitedUntil: st.RateLimitedUntil,
-	}
+	ok, failed := 0, []model.RootSummary{}
 	for _, r := range st.Roots {
 		switch r.Status {
 		case "ok":
-			out.Roots.OK++
+			ok++
 		case "failed":
-			out.Roots.Failed = append(out.Roots.Failed, r)
+			failed = append(failed, r)
 		}
 	}
-	return text(out)
+	// Newest failure first; the key breaks ties so that pages are stable.
+	scans := slices.Clone(st.FailedScans)
+	slices.SortStableFunc(scans, func(a, b model.FailedScan) int {
+		if c := strings.Compare(b.At, a.At); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	p := t.pager(in.Offset, in.Limit, DefaultStatusLimit, "rows", "", list{"roots.failed", len(failed)},
+		list{"renderErrors", len(st.RenderErrors)}, list{"failedScans", len(scans)})
+	return p.fit(func(k int) any {
+		return statusOutput{
+			Coverage:          inv.Header,
+			SyncRuns:          st.SyncRuns[:min(5, len(st.SyncRuns))],
+			LastSyncError:     st.LastSyncError,
+			Roots:             statusRoots{OK: ok, FailedTotal: len(failed), Failed: pageOf(p, failed, k)},
+			RenderErrorsTotal: len(st.RenderErrors),
+			RenderErrors:      pageOf(p, st.RenderErrors, k),
+			FailedScansTotal:  len(scans),
+			FailedScans:       pageOf(p, scans, k),
+			ScanQueue:         scanQueue{Due: inv.Header.Queued, Next: st.Queue},
+			ScanDisabled:      st.ScanDisabled,
+			RateLimitedUntil:  st.RateLimitedUntil,
+			paging:            p.info(k),
+		}
+	})
 }
